@@ -39,3 +39,26 @@ Keep the resolved Ninja graph and commands, link inputs or map, export list, has
 ## Resource estimate
 
 The provider's Windows x64 job took 14m13s including an 8m38s build. Reserve roughly 30–40 GiB free disk, 12–16 GiB RAM and 20–45 minutes for setup, clean sync and build on a comparable machine. These are planning estimates, not measurements for this candidate. Check disk after tool setup and limit Ninja jobs on a 12 GiB host. Public standard [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) are free and specify 4 CPUs, 16 GB RAM and 14 GB storage for Windows x64. The specification alone does not establish enough working disk. Use a read-only capacity probe first if authorized, with no publication credentials. No larger paid runner is required for the locally provisioned option.
+
+## Manual GitHub workflow
+
+After the maintainer authorizes placing `pdfium-candidate.yml` on the public default branch, use authenticated GitHub CLI commands from any workstation:
+
+```powershell
+gh workflow run pdfium-candidate.yml -R zerfert/RSPDF -r main -f mode=probe
+gh run list -R zerfert/RSPDF -w pdfium-candidate.yml -L 5
+gh run watch <run-id> -R zerfert/RSPDF --exit-status
+```
+
+The probe runs before checkout. It reports available RAM, logical CPUs and free space on the actual temporary drive, requiring 12 GiB, four CPUs and 30 GiB. The build checks disk again after SDK setup and after checkout. The job uses standard hosted Windows Server 2022 and a 75-minute timeout, below GitHub's [six-hour hosted job limit](https://docs.github.com/en/actions/reference/limits). If the probe fails, stop. An already provisioned and separately authorized Windows build machine with sufficient space is the zero-cost alternative. This workflow does not use the developer workstation as a runner.
+
+Check the account's [artifact storage allowance and spending settings](https://docs.github.com/en/billing/concepts/product-billing/github-actions) before enabling the build. It requires confirmation of a zero spending limit and at least 350 MB of unused included storage. It retains at most 340 MB of raw evidence for one day. No caches or larger runners are used.
+
+```powershell
+gh workflow run pdfium-candidate.yml -R zerfert/RSPDF -r main -f mode=build -f free_storage_confirmed=true
+gh run watch <run-id> -R zerfert/RSPDF --exit-status
+gh run download <run-id> -R zerfert/RSPDF -n pdfium-windows-x64-candidate
+# Verification run: repeat the build command with -f expected_lock=<SHA-256-of-inputs.json>.
+```
+
+The build checks the Microsoft signature and the pinned SHA-256 of the SDK bootstrapper if SDK installation is needed. It records effective Git refs, CIPD installations, GCS declarations, SDK/compiler and executable hashes, exact GN args, patches, the generated resource, Ninja input records, committed source archives, original notices and artifact SHA-256 sums. The workflow fixes the resource year at 2026 and labels the candidate as a RSPDF build. The build compares 24 headers and 122 FFI export names; this is structural evidence before installed and rendering QA. The saved checkout and tool manifests are for review. Optional lock verification compares actual inputs before compilation; it does not force a remote CIPD tag to keep resolving to the same instance. Compare binary hashes from two independent successful builds before making any reproducibility claim.

@@ -1,0 +1,63 @@
+name: PDFium Windows x64 candidate
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check capacity or build a candidate
+        type: choice
+        options: [probe, build]
+        default: probe
+      expected_lock:
+        description: SHA-256 of prior inputs.json (optional)
+        type: string
+      free_storage_confirmed:
+        description: Confirm at least 350 MB of included artifact storage and a zero spend limit
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: pdfium-windows-candidate
+  cancel-in-progress: false
+jobs:
+  candidate:
+    if: github.repository == 'zerfert/RSPDF' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - name: Check free capacity
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRMED: ${{ inputs.free_storage_confirmed }}
+        run: |
+          if ($env:MODE -eq 'build' -and $env:CONFIRMED -ne 'true') {
+            throw 'Confirm included artifact storage and a zero spend limit before building.'
+          }
+          $computer = Get-CimInstance Win32_ComputerSystem
+          $drive = Get-PSDrive ([IO.Path]::GetPathRoot($env:RUNNER_TEMP).Substring(0,1))
+          Write-Host ("RAM: {0:N1} GiB; CPU: {1}; Temp disk free: {2:N1} GiB" -f ($computer.TotalPhysicalMemory / 1GB), $computer.NumberOfLogicalProcessors, ($drive.Free / 1GB))
+          if ($drive.Free -lt 30GB -or $computer.TotalPhysicalMemory -lt 12GB -or $computer.NumberOfLogicalProcessors -lt 4) {
+            throw 'Insufficient capacity; stop before SDK or source downloads.'
+          }
+      - if: inputs.mode == 'build'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify Microsoft build tools
+        if: inputs.mode == 'build'
+        shell: pwsh
+        run: ./scripts/setup-pdfium-sdk.ps1
+      - name: Build and capture candidate inputs
+        if: inputs.mode == 'build'
+        env:
+          RSPDF_PDFIUM_EXPECTED_LOCK: ${{ inputs.expected_lock }}
+        run: py -3.12 scripts/build-pdfium-candidate.py
+      - name: Retain candidate and evidence
+        if: inputs.mode == 'build' && success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pdfium-windows-x64-candidate
+          path: ${{ runner.temp }}/rspdf-pdfium/evidence/
+          if-no-files-found: error
+          retention-days: 1
