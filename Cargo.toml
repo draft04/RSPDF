@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+[package]
+name = "rspdf"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Free, fast and private PDF reader and editor for Windows x64."
+repository = "https://github.com/zerfert/RSPDF"
+[profile.release]
+strip = true

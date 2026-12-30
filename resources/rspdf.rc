@@ -1,0 +1,7 @@
+// Reference Windows resource description for RSPDF.
+// build.rs embeds the same assets/branding/rspdf.ico as RT_ICON IDs 1..10 and
+// RT_GROUP_ICON ID 1 through a generated COFF .rsrc object because the GNU
+// toolchain does not ship windres. build.rs also embeds RT_VERSION ID 1 with
+// VERSIONINFO derived from Cargo.toml. This file documents the stable IDs for
+// future resource compilers and installer tooling.
+1 ICON "../assets/branding/rspdf.ico"
