@@ -1,5 +1,6 @@
 """Compile an isolated PDFium candidate and retain corresponding-source evidence."""
 
+import base64
 import hashlib
 import io
 import json
@@ -18,6 +19,10 @@ BUILD = "25b83e4e27227b1121cf83fd1cd89a7c81a59afd"
 UPSTREAM = "https://pdfium.googlesource.com/pdfium.git"
 BASELINE = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8206/pdfium-win-x64.tgz"
 BASELINE_HASH = "6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489"
+SECURITY_PATCHES = {
+    "7621defffc178b9f8f54a11d0cdd8c2392a7b355": "0949aece4c78711811164477b9ace7831d2fffdbdf1981ba2bd20a4640983493",
+    "f49e2ed65c859c50a4c1959b7c57c5b6dec1ab40": "c593fe0dc969546ae32c267859e5525118b7c87fe7e9417df3ed66f426b6da52",
+}
 ARTIFACT_LIMIT = 340_000_000
 
 
@@ -110,6 +115,25 @@ def configure(source, recipe, evidence):
         run("git", "apply", "--check", patch, cwd=path)
         run("git", "apply", patch, cwd=path)
         shutil.copyfile(patch, evidence / patch.name)
+    for revision, expected in SECURITY_PATCHES.items():
+        url = f"https://pdfium.googlesource.com/pdfium/+/{revision}%5E%21/?format=TEXT"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = base64.b64decode(response.read(100_000))
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SystemExit(f"Security patch checksum mismatch: {revision}")
+        patch = evidence / f"{revision}.patch"
+        patch.write_bytes(data)
+        run("git", "apply", "--check", patch, cwd=source)
+        run("git", "apply", patch, cwd=source)
+    build_file = source / "BUILD.gn"
+    build_config = build_file.read_text(encoding="utf-8")
+    target = 'shared_library("pdfium") {\n'
+    if build_config.count(target) != 1:
+        raise SystemExit("PDFium link target changed")
+    build_file.write_text(
+        build_config.replace(target, target + '  ldflags = [ "/lldmap:pdfium.link.map", "/verbose" ]\n', 1),
+        encoding="utf-8", newline="\n")
+    shutil.copyfile(build_file, evidence / "pdfium.BUILD.gn")
     resource = (recipe / "patches/win/resources.rc").read_text(encoding="utf-8")
     resource = resource.replace("$VERSION_CSV", "161,0,8206,0").replace("$VERSION", "161.0.8206.0")
     resource = resource.replace("$YEAR", "2026").replace(
@@ -218,6 +242,8 @@ def main():
         "resolved_dependencies": resolved,
         "depot_tools": DEPOT,
         "patch_recipe": RECIPE,
+        "security_patches": SECURITY_PATCHES,
+        "pdfium_build_gn": sha(source / "BUILD.gn"),
         "baseline_archive": BASELINE_HASH,
         "gn_args": sha(out / "args.gn"),
         "resource": sha(source / "resources.rc"),
@@ -245,12 +271,25 @@ def main():
         cwd=source, output=evidence / "gn-dependencies.json")
     run(ninja, "-C", "out/release", "-t", "commands", "pdfium",
         cwd=source, output=evidence / "ninja-commands.txt")
-    run(ninja, "-C", "out/release", "-j", "4", "pdfium", cwd=source)
+    build_log = evidence / "ninja-build.txt"
+    run(ninja, "-C", "out/release", "-d", "keeprsp", "-j", "4", "pdfium",
+        cwd=source, output=build_log)
     run(ninja, "-C", "out/release", "-t", "query", "pdfium.dll",
         cwd=source, output=evidence / "ninja-link-inputs.txt")
     candidate = out / "pdfium.dll"
     if not candidate.is_file():
         raise SystemExit("PDFium build did not produce its shared library")
+    for name in ("pdfium.dll.rsp", "pdfium.link.map"):
+        path = out / name
+        if not path.is_file() or not path.stat().st_size:
+            raise SystemExit(f"Missing linker evidence: {name}")
+        shutil.copyfile(path, evidence / name)
+    loaded = [line for line in build_log.read_text(encoding="utf-8", errors="replace").splitlines()
+              if "Loaded " in line and " for " in line]
+    if not loaded:
+        raise SystemExit("Missing archive-member load diagnostics")
+    (evidence / "link-archive-members.txt").write_text("\n".join(loaded) + "\n", encoding="utf-8")
+    run(dumpbin, "/dependents", candidate, output=evidence / "dll-imports.txt")
     exports = evidence / "exports.txt"
     run(dumpbin, "/exports", candidate, output=exports)
     run(dumpbin, "/headers", candidate, output=evidence / "pe-headers.txt")

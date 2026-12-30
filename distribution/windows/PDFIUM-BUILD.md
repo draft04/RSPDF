@@ -42,6 +42,8 @@ The provider's Windows x64 job took 14m13s including an 8m38s build. Reserve rou
 
 ## Manual GitHub workflow
 
+The next build layers two SHA-256-verified official security backports over the pinned PDFium revision. Keep the base revision and patches together in the source bundle. Ninja retains the actual response file with `-d keeprsp`; the PDFium link target also emits an LLD map and verbose archive-member loads. The artifact must contain all three and the DLL import table. Use these together with the Git source archives, GN/Ninja graphs and upstream notices to decide which runtime source and redistribution terms apply.
+
 After the maintainer authorizes placing `pdfium-candidate.yml` on the public default branch, use authenticated GitHub CLI commands from any workstation:
 
 ```powershell
