@@ -49,6 +49,7 @@ $docsRoot = Join-Path $root 'public'
 if (!(Test-Path -LiteralPath $docsRoot -PathType Container)) {
     $docsRoot = $root
 }
+Copy-Item -LiteralPath (Join-Path $docsRoot 'SOURCE.md') -Destination (Join-Path $licenses 'SOURCE.md')
 Copy-Item -LiteralPath (Join-Path $docsRoot 'docs/DEPENDENCIES.md') -Destination (Join-Path $licenses 'DEPENDENCIES.md')
 Copy-Item -LiteralPath (Join-Path $docsRoot 'docs/engines/LICENSES.md') -Destination (Join-Path $licenses 'LICENSES.md')
 # Retain the complete MIT and applicable Unicode notices of linked crates.

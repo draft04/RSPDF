@@ -128,7 +128,7 @@ fn title(mode: Mode, english: bool) -> &'static str {
         (Mode::Updates, true) => "Updates",
         (Mode::Licenses, false) => "Licencias",
         (Mode::Licenses, true) => "Licenses",
-        (Mode::LegalText, _) => "MIT",
+        (Mode::LegalText, _) => "GPL v3",
         (Mode::Source, false) => "Código fuente",
         (Mode::Source, true) => "Source code",
         (Mode::Issue, false) => "Informar de un problema",
@@ -231,8 +231,8 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
                 [px(24), px(252), px(width - 24), px(276)],
                 label(
                     dialog.english,
-                    "Código propio bajo licencia MIT.",
-                    "Own code under the MIT license.",
+                    "Código propio bajo GPL v3 exclusivamente.",
+                    "Own code under GPL v3 only.",
                 ),
                 colors.secondary_text,
                 0x24,
@@ -299,7 +299,11 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
             chrome::label(
                 dc,
                 [px(24), px(101), px(476), px(126)],
-                label(dialog.english, "Licencia MIT", "MIT License"),
+                label(
+                    dialog.english,
+                    "GPL v3 · Sin garantía",
+                    "GPL v3 · No warranty",
+                ),
                 colors.text,
                 0x24,
             );
@@ -457,7 +461,7 @@ pub unsafe extern "system" fn handle(window: H, message: u32, w: usize, l: H) ->
                                 dialog.notice = "__legal_text__".into();
                             }
                         });
-                        // SAFETY: the modal loop opens the local MIT text after closing.
+                        // SAFETY: the modal loop opens the local GPL text after closing.
                         unsafe {
                             DestroyWindow(window);
                         }
@@ -581,7 +585,7 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
                 tools::control(
                     window,
                     "EDIT",
-                    MIT_LICENSE,
+                    &GPL_LICENSE.replace("\r\n", "\n").replace('\n', "\r\n"),
                     MULTILINE,
                     24,
                     48,
@@ -717,7 +721,7 @@ pub fn refresh_updates() {
     }
 }
 
-const MIT_LICENSE: &str = include_str!("../LICENSE");
+const GPL_LICENSE: &str = include_str!("../LICENSE");
 const COPYRIGHT: &str = "Copyright (c) 2026 RSPDF contributors";
 
 fn open_installed_notices(owner: H) -> bool {
@@ -800,7 +804,7 @@ mod tests {
             public_urls::ISSUES,
             Some("https://github.com/zerfert/RSPDF/issues")
         );
-        assert!(MIT_LICENSE.contains("MIT"));
-        assert!(MIT_LICENSE.contains(COPYRIGHT));
+        assert!(GPL_LICENSE.contains("GNU GENERAL PUBLIC LICENSE"));
+        assert!(GPL_LICENSE.contains("END OF TERMS AND CONDITIONS"));
     }
 }

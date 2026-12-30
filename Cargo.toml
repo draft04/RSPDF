@@ -4,7 +4,7 @@ resolver = "3"
 name = "rspdf"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Free, fast and private PDF reader and editor for Windows x64."
 repository = "https://github.com/zerfert/RSPDF"
 [dependencies]

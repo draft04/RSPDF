@@ -1,6 +1,6 @@
 # Licenses and provenance
 
-RSPDF own code is distributed under the MIT license in [LICENSE](../../LICENSE). The installer includes the MIT notices of linked Rust crates under licenses/rust, and the Unicode notice where applicable. Windows.Data.Pdf, Windows.Media.Ocr, GDI, .NET Framework and Windows PowerShell are operating system components invoked at runtime; no Windows binaries are copied into the repository or installer.
+RSPDF own code is distributed under GNU GPL version 3 only in [LICENSE](../../LICENSE). The installer includes the MIT notices of linked Rust crates under licenses/rust, and the Unicode notice where applicable. Windows.Data.Pdf, Windows.Media.Ocr, GDI, .NET Framework and Windows PowerShell are operating system components invoked at runtime; no Windows binaries are copied into the repository or installer.
 
 ## PDFium
 

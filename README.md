@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-111424">
   <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-native-FF4A22">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-4C3699?labelColor=F5F4F1"></a>
+  <a href="LICENSE"><img alt="GPL v3 only" src="https://img.shields.io/badge/License-GPL--3.0--only-4C3699?labelColor=F5F4F1"></a>
   <img alt="PDFium runs in AppContainer" src="https://img.shields.io/badge/PDFium-AppContainer-FF8330">
 </p>
 
@@ -56,4 +56,6 @@ The source build starts in basic reading mode when PDFium is unavailable. For th
 
 ## Project
 
-RSPDF is licensed under [MIT](LICENSE). [Source code](https://github.com/zerfert/RSPDF) · [Report an issue](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
+RSPDF is licensed under [GPL v3 only](LICENSE). [Source code](https://github.com/zerfert/RSPDF) · [Report an issue](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
+
+See [corresponding source and licensing](SOURCE.md).

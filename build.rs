@@ -158,6 +158,7 @@ fn version_info(version: &str) -> Vec<u8> {
         ("LegalCopyright", "Copyright (c) 2026 RSPDF contributors"),
         ("OriginalFilename", "rspdf.exe"),
         ("ProductName", "RSPDF"),
+        ("Comments", "GPL-3.0-only"),
         ("ProductVersion", version),
     ];
     let mut table_children = Vec::new();

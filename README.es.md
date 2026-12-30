@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-111424">
   <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-native-FF4A22">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-4C3699?labelColor=F5F4F1"></a>
+  <a href="LICENSE"><img alt="GPL v3 exclusivamente" src="https://img.shields.io/badge/License-GPL--3.0--only-4C3699?labelColor=F5F4F1"></a>
   <img alt="PDFium runs in AppContainer" src="https://img.shields.io/badge/PDFium-AppContainer-FF8330">
 </p>
 
@@ -56,4 +56,6 @@ La compilación desde el código fuente inicia en modo de lectura básica cuando
 
 ## Proyecto
 
-RSPDF se distribuye bajo licencia [MIT](LICENSE). [Código fuente](https://github.com/zerfert/RSPDF) · [Informar de un problema](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
+RSPDF se distribuye bajo licencia [GPL v3 exclusivamente](LICENSE). [Código fuente](https://github.com/zerfert/RSPDF) · [Informar de un problema](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
+
+Consulta el [código fuente correspondiente y sus condiciones](SOURCE.md).

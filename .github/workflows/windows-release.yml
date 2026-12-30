@@ -29,6 +29,7 @@ jobs:
           if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { throw 'Invalid Cargo version.' }
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -cne "refs/tags/v$version") { throw 'Tag and Cargo.toml differ.' }
           "installer=RSPDF-$version-Windows-x64-Setup.exe" >> $env:GITHUB_OUTPUT
+          "source=RSPDF-$version-Source.zip" >> $env:GITHUB_OUTPUT
       - name: Install verified build tools
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,6 +70,15 @@ jobs:
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
           & ./scripts/build-installer.ps1
+      - name: Archive the exact release source
+        env:
+          SOURCE_ARCHIVE: ${{ steps.version.outputs.source }}
+        run: |
+          $archive = Join-Path 'target/installer' $env:SOURCE_ARCHIVE
+          git archive --format=zip --prefix=RSPDF/ -o $archive HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed.' }
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -LiteralPath 'target/installer/SHA256SUMS.txt' -Encoding ascii -Value "$digest  $env:SOURCE_ARCHIVE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-installer
@@ -76,6 +86,7 @@ jobs:
           retention-days: 7
           path: |
             target/installer/${{ steps.version.outputs.installer }}
+            target/installer/${{ steps.version.outputs.source }}
             target/installer/SHA256SUMS.txt
             target/installer/update-manifest.json
 
@@ -104,7 +115,9 @@ jobs:
           $installer = Join-Path 'draft-assets' $name
           $checksums = Join-Path 'draft-assets' 'SHA256SUMS.txt'
           $manifest = Join-Path 'draft-assets' 'update-manifest.json'
-          foreach ($path in @('draft-assets', $installer, $checksums, $manifest)) {
+          $sourceName = "RSPDF-$($tag.Substring(1))-Source.zip"
+          $source = Join-Path 'draft-assets' $sourceName
+          foreach ($path in @('draft-assets', $installer, $checksums, $manifest, $source)) {
             if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
               throw 'Unexpected linked artifact path.'
             }
@@ -113,7 +126,10 @@ jobs:
             throw 'Expected regular release asset files.'
           }
           $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ((Get-Content -LiteralPath $checksums -Raw).Trim() -cne "$digest  $name") { throw 'Installer checksum mismatch.' }
+          $sourceDigest = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lines = @(Get-Content -LiteralPath $checksums)
+          if ($lines.Count -ne 2 -or $lines[0] -cne "$digest  $name" -or
+              $lines[1] -cne "$sourceDigest  $sourceName") { throw 'Release checksum mismatch.' }
           $metadata = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($metadata.schema -ne 1 -or $metadata.version -cne $tag.Substring(1) -or
               $metadata.architecture -cne 'x64' -or $metadata.platform -cne 'windows' -or
@@ -154,3 +170,4 @@ jobs:
           Invoke-RestMethod -Method Post -Uri "${uploads}?name=$name" -Headers $headers -MaximumRedirection 0 -ContentType 'application/octet-stream' -InFile $installer | Out-Null
           Invoke-RestMethod -Method Post -Uri "${uploads}?name=SHA256SUMS.txt" -Headers $headers -MaximumRedirection 0 -ContentType 'text/plain' -InFile $checksums | Out-Null
           Invoke-RestMethod -Method Post -Uri "${uploads}?name=update-manifest.json" -Headers $headers -MaximumRedirection 0 -ContentType "application/json" -InFile $manifest | Out-Null
+          Invoke-RestMethod -Method Post -Uri "${uploads}?name=$sourceName" -Headers $headers -MaximumRedirection 0 -ContentType "application/zip" -InFile $source | Out-Null
