@@ -59,3 +59,5 @@ The source build starts in basic reading mode when PDFium is unavailable. For th
 RSPDF is licensed under [GPL v3 only](LICENSE). [Source code](https://github.com/zerfert/RSPDF) · [Report an issue](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
 
 See [corresponding source and licensing](SOURCE.md).
+
+[Privacy policy](PRIVACY.md)

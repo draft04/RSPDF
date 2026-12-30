@@ -59,3 +59,5 @@ La compilación desde el código fuente inicia en modo de lectura básica cuando
 RSPDF se distribuye bajo licencia [GPL v3 exclusivamente](LICENSE). [Código fuente](https://github.com/zerfert/RSPDF) · [Informar de un problema](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
 
 Consulta el [código fuente correspondiente y sus condiciones](SOURCE.md).
+
+[Política de privacidad](PRIVACY.md)

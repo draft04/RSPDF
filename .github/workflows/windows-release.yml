@@ -75,8 +75,7 @@ jobs:
           SOURCE_ARCHIVE: ${{ steps.version.outputs.source }}
         run: |
           $archive = Join-Path 'target/installer' $env:SOURCE_ARCHIVE
-          git archive --format=zip --prefix=RSPDF/ -o $archive HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed.' }
+          ./scripts/build-source-bundle.ps1 -Output $archive
           $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           Add-Content -LiteralPath 'target/installer/SHA256SUMS.txt' -Encoding ascii -Value "$digest  $env:SOURCE_ARCHIVE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
