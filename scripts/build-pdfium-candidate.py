@@ -134,6 +134,15 @@ def configure(source, recipe, evidence):
         build_config.replace(target, target + '  ldflags = [ "/lldmap:pdfium.link.map", "/verbose" ]\n', 1),
         encoding="utf-8", newline="\n")
     shutil.copyfile(build_file, evidence / "pdfium.BUILD.gn")
+    crt_file = source / "build/config/win/BUILD.gn"
+    crt_config = crt_file.read_text(encoding="utf-8")
+    static_desktop = '      # Desktop Windows: static CRT.\n      configs = [ ":static_crt" ]'
+    if crt_config.count(static_desktop) != 1:
+        raise SystemExit("Pinned desktop CRT selection changed")
+    crt_file.write_text(crt_config.replace(
+        static_desktop, '      # RSPDF candidate: dynamic desktop CRT.\n'
+        '      configs = [ ":dynamic_crt" ]', 1), encoding="utf-8", newline="\n")
+    shutil.copyfile(crt_file, evidence / "win-crt.BUILD.gn")
     resource = (recipe / "patches/win/resources.rc").read_text(encoding="utf-8")
     resource = resource.replace("$VERSION_CSV", "161,0,8206,0").replace("$VERSION", "161.0.8206.0")
     resource = resource.replace("$YEAR", "2026").replace(
@@ -244,6 +253,7 @@ def main():
         "patch_recipe": RECIPE,
         "security_patches": SECURITY_PATCHES,
         "pdfium_build_gn": sha(source / "BUILD.gn"),
+        "win_crt_build_gn": sha(source / "build/config/win/BUILD.gn"),
         "baseline_archive": BASELINE_HASH,
         "gn_args": sha(out / "args.gn"),
         "resource": sha(source / "resources.rc"),
@@ -269,8 +279,13 @@ def main():
     run(gn, "gen", "out/release", "--fail-on-unused-args", cwd=source)
     run(gn, "desc", "out/release", "//:pdfium", "deps", "--all", "--format=json",
         cwd=source, output=evidence / "gn-dependencies.json")
+    commands_file = evidence / "ninja-commands.txt"
     run(ninja, "-C", "out/release", "-t", "commands", "pdfium",
-        cwd=source, output=evidence / "ninja-commands.txt")
+        cwd=source, output=commands_file)
+    commands = commands_file.read_text(encoding="utf-8", errors="replace")
+    if (not re.search(r'(?i)(?<!\S)"?/MD"?(?!\S)', commands)
+            or re.search(r'(?i)(?<!\S)"?/MTd?"?(?!\S)', commands)):
+        raise SystemExit("Expected release /MD and no /MT in the PDFium build graph")
     build_log = evidence / "ninja-build.txt"
     run(ninja, "-C", "out/release", "-d", "keeprsp", "-j", "4", "pdfium",
         cwd=source, output=build_log)
