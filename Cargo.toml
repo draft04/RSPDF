@@ -7,5 +7,10 @@ edition = "2024"
 license = "MIT"
 description = "Free, fast and private PDF reader and editor for Windows x64."
 repository = "https://github.com/zerfert/RSPDF"
+[dependencies]
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
 [profile.release]
 strip = true

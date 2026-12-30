@@ -26,6 +26,9 @@ const ISSUE: usize = 7;
 const LEGAL_TEXT: usize = 8;
 
 // Main-window menu commands, separate from its Home and search controls.
+const UPDATE_ACTION: usize = 11;
+const UPDATE_AUTO: usize = 12;
+const UPDATE_STATUS: usize = 13;
 pub const CMD_CHECK_UPDATES: usize = 430;
 pub const CMD_ABOUT: usize = 431;
 pub const CMD_SOURCE: usize = 432;
@@ -59,6 +62,7 @@ enum Mode {
 }
 
 struct Dialog {
+    window: H,
     mode: Mode,
     english: bool,
     dpi: i32,
@@ -135,7 +139,8 @@ fn title(mode: Mode, english: bool) -> &'static str {
 fn size(mode: Mode) -> (i32, i32) {
     match mode {
         Mode::About => (520, 420),
-        Mode::Updates | Mode::Source | Mode::Issue => (500, 260),
+        Mode::Updates => (570, 390),
+        Mode::Source | Mode::Issue => (500, 260),
         Mode::Licenses => (500, 290),
         Mode::LegalText => (700, 560),
     }
@@ -246,35 +251,8 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
                 colors.text,
                 0x24,
             );
-            let mut status = match public_urls::UPDATES {
-                Some(url) if dialog.english => {
-                    format!("Update channel: {url}. This version does not check for updates.")
-                }
-                Some(url) => format!(
-                    "Canal de actualizaciones: {url}. Esta versión no realiza comprobaciones de red."
-                ),
-                None if dialog.english => {
-                    "The update channel is not configured yet. RSPDF did not make any network request."
-                        .into()
-                }
-                None => "El canal de actualizaciones aún no está configurado. RSPDF no ha realizado ninguna comprobación de red.".into(),
-            };
-            if let Some(url) = public_urls::DOWNLOADS {
-                let downloads = if dialog.english {
-                    format!("\n\nDownloads: {url}")
-                } else {
-                    format!("\n\nDescargas: {url}")
-                };
-                status.push_str(&downloads);
-            }
-            chrome::label(
-                dc,
-                [px(24), px(64), px(476), px(156)],
-                &status,
-                colors.secondary_text,
-                0x10,
-            );
         }
+
         Mode::Source => {
             chrome::label(
                 dc,
@@ -341,8 +319,8 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
                 [px(24), px(173), px(476), px(213)],
                 label(
                     dialog.english,
-                    "PDFium y los avisos incluidos con el instalador.",
-                    "PDFium and the notices included with the installer.",
+                    "PDFium, bibliotecas de Rust y sus avisos.",
+                    "PDFium, Rust libraries and their notices.",
                 ),
                 colors.secondary_text,
                 0x10,
@@ -441,6 +419,18 @@ pub unsafe extern "system" fn handle(window: H, message: u32, w: usize, l: H) ->
                     .map_or((Mode::About, false), |dialog| (dialog.mode, dialog.english))
             });
             match id {
+                UPDATE_ACTION if mode == Mode::Updates => {
+                    let owner = APP.with_borrow(|app| app.window);
+                    if crate::updater_ui::action(owner) {
+                        // SAFETY: the dialog owns this HWND.
+                        unsafe {
+                            DestroyWindow(window);
+                        }
+                    } else {
+                        refresh_updates();
+                    }
+                }
+                UPDATE_AUTO if mode == Mode::Updates => crate::updater_ui::toggle_automatic(),
                 CLOSE => {
                     // SAFETY: dialog owns this window.
                     unsafe {
@@ -529,6 +519,7 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
         let (effective, colors) = APP.with_borrow(|app| (app.effective, app.colors));
         DIALOG.with_borrow_mut(|state| {
             *state = Some(Dialog {
+                window,
                 mode,
                 english,
                 dpi: dpi_of(window),
@@ -605,7 +596,26 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
                     CLOSE,
                 );
             }
-            Mode::Updates | Mode::Source | Mode::Issue => {
+            Mode::Updates => {
+                tools::control(
+                    window,
+                    "EDIT",
+                    "",
+                    MULTILINE,
+                    24,
+                    64,
+                    width - 48,
+                    232,
+                    UPDATE_STATUS,
+                );
+                if rspdf::update::PRODUCTION_KEY.is_some() {
+                    button(window, "", [24, height - 58, 128, 34], UPDATE_AUTO);
+                    button(window, "", [165, height - 58, 150, 34], UPDATE_ACTION);
+                }
+                button(window, "", [width - 155, height - 58, 130, 34], CLOSE);
+                refresh_updates();
+            }
+            Mode::Source | Mode::Issue => {
                 button(
                     window,
                     label(english, "Cerrar", "Close"),
@@ -638,6 +648,9 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
                 DispatchMessageW(&msg);
             }
         }
+        if mode == Mode::Updates {
+            crate::updater_ui::cancel();
+        }
         let reopen = DIALOG.with_borrow_mut(|state| {
             match (
                 mode,
@@ -655,6 +668,51 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
         EnableWindow(owner, 1);
         SetForegroundWindow(owner);
         true
+    }
+}
+
+pub fn refresh_updates() {
+    let Some((window, english)) = DIALOG.with_borrow(|state| {
+        state
+            .as_ref()
+            .filter(|d| d.mode == Mode::Updates)
+            .map(|d| (d.window, d.english))
+    }) else {
+        return;
+    };
+    let (mut status, action, available, auto, busy) = crate::updater_ui::display(english);
+    if let Some(url) = public_urls::DOWNLOADS
+        && rspdf::update::PRODUCTION_KEY.is_none()
+    {
+        status.push_str(if english {
+            "\n\nDownloads: "
+        } else {
+            "\n\nDescargas: "
+        });
+        status.push_str(url);
+    }
+    let close = if busy {
+        label(english, "Cancelar", "Cancel")
+    } else {
+        label(english, "Más tarde", "Later")
+    };
+    // SAFETY: this dialog owns the child controls and Windows copies their text.
+    unsafe {
+        for (id, text) in [
+            (UPDATE_STATUS, status.as_str()),
+            (UPDATE_ACTION, action),
+            (UPDATE_AUTO, auto),
+            (CLOSE, close),
+        ] {
+            let child = crate::GetDlgItem(window, id as i32);
+            if child != 0 {
+                SetWindowTextW(child, wide(&text.replace('\n', "\r\n")).as_ptr());
+            }
+        }
+        let control = crate::GetDlgItem(window, UPDATE_ACTION as i32);
+        if control != 0 {
+            EnableWindow(control, i32::from(available));
+        }
     }
 }
 
@@ -693,6 +751,7 @@ pub fn open_command(owner: H, command: usize) {
     let english = APP.with_borrow(|app| app.english);
     match command {
         CMD_CHECK_UPDATES => {
+            crate::updater_ui::check();
             show(owner, Mode::Updates, english);
         }
         CMD_ABOUT => {

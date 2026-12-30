@@ -34,6 +34,7 @@ DefaultDirName={localappdata}\Programs\RSPDF
 DefaultGroupName=RSPDF
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763

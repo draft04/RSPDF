@@ -6,7 +6,6 @@
 pub const SOURCE: Option<&str> = Some("https://github.com/zerfert/RSPDF");
 pub const ISSUES: Option<&str> = Some("https://github.com/zerfert/RSPDF/issues");
 pub const DOWNLOADS: Option<&str> = Some("https://github.com/zerfert/RSPDF/releases");
-pub const UPDATES: Option<&str> = None;
 pub const SUPPORT: &str = "https://github.com/sponsors/zerfert";
 
 #[cfg(test)]
@@ -23,6 +22,6 @@ mod tests {
             super::DOWNLOADS,
             Some("https://github.com/zerfert/RSPDF/releases")
         );
-        assert!(super::UPDATES.is_none());
+        assert!(rspdf::update::PRODUCTION_KEY.is_none());
     }
 }

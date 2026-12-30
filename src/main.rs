@@ -79,6 +79,7 @@ mod tabs;
 mod theme;
 mod toolbar;
 mod tools;
+mod updater_ui;
 use design::metrics;
 use tabs::{DocId, Tabs, Ticket, View};
 use theme::{Effective, Preference};
@@ -6390,14 +6391,15 @@ impl Reader {
                                     // Re-evaluate closing; remaining dirty tabs prompt again.
                                     if self.window != 0 {
                                         // SAFETY: posts to the live main window.
-                                        unsafe {
-                                            PostMessageW(self.window, 0x10, 0, 0);
+                                        if unsafe { PostMessageW(self.window, 0x10, 0, 0) } == 0 {
+                                            updater_ui::abort_install();
                                         }
                                     }
                                 }
                             }
                         }
                         Err(error) => {
+                            updater_ui::abort_install();
                             // Keep the document dirty when saving for a close fails.
                             self.tab_states.insert(id.document, state);
                             self.tabs_dirty = true;
@@ -8557,7 +8559,23 @@ unsafe extern "system" fn organizer_handle(h: H, id: u32, w: usize, l: H) -> H {
     }
 }
 
+fn launch_update_before_close(english: bool) -> bool {
+    if updater_ui::launch() {
+        return true;
+    }
+    crate::win::app_error(if english {
+        "The verified installer could not be started."
+    } else {
+        "No se pudo iniciar el instalador verificado."
+    });
+    false
+}
+
 unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
+    if id == 0x113 && updater_ui::timer(w) {
+        return 0;
+    }
+
     if id == 0x111 && searchbar::edit_notifications_suppressed() {
         return 0;
     }
@@ -8665,6 +8683,20 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
                     a.window,
                 )
             });
+        if updater_ui::installing()
+            && (pending > 0
+                || pending_save
+                || org_busy
+                || APP.with_borrow(|a| a.pending_edit.is_some()))
+        {
+            updater_ui::abort_install();
+            crate::win::app_error(if english {
+                "Wait for pending operations before installing."
+            } else {
+                "Espera a que finalicen las operaciones antes de instalar."
+            });
+            return 0;
+        }
         if pending > 0 || pending_save || org_busy {
             let message = if english {
                 "An operation is still in progress. If you close now it may not finish.\n\nClose anyway?"
@@ -8701,10 +8733,16 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
                         .or_else(|| dirty.first().copied())
                     {
                         start_save_for_close(window, target, PendingClose::App);
+                        if APP.with_borrow(|a| a.pending_save.is_none()) {
+                            updater_ui::abort_install();
+                        }
                     }
                     return 0;
                 }
                 7 => {
+                    if !launch_update_before_close(english) {
+                        return 0;
+                    }
                     APP.with_borrow_mut(|a| {
                         for id in dirty {
                             if let Some(jobs) = &a.jobs {
@@ -8716,8 +8754,14 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
                     // SAFETY: window and parameters were supplied by the window manager.
                     return unsafe { DefWindowProcW(h, 0x10, w, l) };
                 }
-                _ => return 0,
+                _ => {
+                    updater_ui::abort_install();
+                    return 0;
+                }
             }
+        }
+        if !launch_update_before_close(english) {
+            return 0;
         }
         // SAFETY: window and parameters were supplied by the window manager.
         return unsafe { DefWindowProcW(h, 0x10, w, l) };
@@ -13708,6 +13752,7 @@ fn run() -> Result<i32, String> {
         mark("window_visible");
         UpdateWindow(h);
 
+        updater_ui::start(h);
         let mut msg = Msg::default();
         let result = loop {
             match GetMessageW(&mut msg, 0, 0, 0) {

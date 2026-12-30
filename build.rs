@@ -363,6 +363,12 @@ fn object(section: &[u8], relocs: &[usize]) -> Vec<u8> {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(rspdf_updater_qa)");
+    if std::path::Path::new("tests/updater/unit.rs").is_file() {
+        println!("cargo:rerun-if-changed=tests/updater/unit.rs");
+        println!("cargo:rustc-cfg=rspdf_updater_qa");
+    }
+
     println!("cargo:rerun-if-changed={ICO}");
     let data = fs::read(ICO).unwrap_or_else(|error| panic!("cannot read {ICO}: {error}"));
     let entries = parse_ico(&data).unwrap_or_else(|error| panic!("invalid {ICO}: {error}"));

@@ -51,6 +51,37 @@ if (!(Test-Path -LiteralPath $docsRoot -PathType Container)) {
 }
 Copy-Item -LiteralPath (Join-Path $docsRoot 'docs/DEPENDENCIES.md') -Destination (Join-Path $licenses 'DEPENDENCIES.md')
 Copy-Item -LiteralPath (Join-Path $docsRoot 'docs/engines/LICENSES.md') -Destination (Join-Path $licenses 'LICENSES.md')
+# Retain the complete MIT and applicable Unicode notices of linked crates.
+$metadataJson = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-gnu
+if ($LASTEXITCODE -ne 0) { throw 'Could not resolve Rust license inventory.' }
+$metadata = ($metadataJson -join [Environment]::NewLine) | ConvertFrom-Json
+$packages = @{}
+$nodes = @{}
+foreach ($package in $metadata.packages) { $packages[$package.id] = $package }
+foreach ($node in $metadata.resolve.nodes) { $nodes[$node.id] = $node }
+$queue = New-Object 'System.Collections.Generic.Queue[string]'
+$queue.Enqueue($metadata.resolve.root)
+$seen = New-Object 'System.Collections.Generic.HashSet[string]'
+while ($queue.Count) {
+    $id = $queue.Dequeue()
+    if (!$seen.Add($id)) { continue }
+    $package = $packages[$id]
+    if ($package.targets | Where-Object { $_.kind -contains 'proc-macro' }) { continue }
+    foreach ($dependency in $nodes[$id].deps) {
+        if ($dependency.dep_kinds | Where-Object { $null -eq $_.kind }) { $queue.Enqueue($dependency.pkg) }
+    }
+    if ($id -ceq $metadata.resolve.root) { continue }
+    if ($package.license -cnotin 'MIT','MIT OR Apache-2.0','Unlicense OR MIT','(MIT OR Apache-2.0) AND Unicode-3.0') {
+        throw "Unreviewed license for $($package.name)."
+    }
+    $licensePath = Join-Path $licenses "rust/$($package.name)-$($package.version)"
+    New-Item -ItemType Directory -Force -Path $licensePath | Out-Null
+    $packagePath = Split-Path $package.manifest_path
+    Copy-Item -LiteralPath (Join-Path $packagePath 'LICENSE-MIT') -Destination $licensePath
+    if ($package.license -like '*Unicode-3.0*') {
+        Copy-Item -LiteralPath (Join-Path $packagePath 'LICENSE-UNICODE') -Destination $licensePath
+    }
+}
 $notices = Join-Path $licenses 'pdfium-notices'
 New-Item -ItemType Directory -Force $notices | Out-Null
 foreach ($name in 'LICENSE', 'licenses', 'VERSION', 'args.gn') {
@@ -98,5 +129,18 @@ if ($metadata.ProductVersion.Trim() -cne $version -or $fixedVersion -cne "$numer
 }
 $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii -Value "$digest  $(Split-Path -Leaf $installer)"
+$manifest = [ordered]@{
+    schema = 1
+    version = $version
+    platform = 'windows'
+    architecture = 'x64'
+    installer = Split-Path -Leaf $installer
+    size = (Get-Item -LiteralPath $installer).Length
+    sha256 = $digest
+    url = "https://github.com/zerfert/RSPDF/releases/download/v$version/$(Split-Path -Leaf $installer)"
+    notes = ''
+}
+$manifestJson = $manifest | ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path $output 'update-manifest.json'), $manifestJson, [Text.UTF8Encoding]::new($false))
 Get-Item -LiteralPath $installer | Select-Object FullName, Length
 Get-FileHash -LiteralPath $installer -Algorithm SHA256

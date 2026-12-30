@@ -17,7 +17,7 @@ The installer registers the `RSPDF.PDF` ProgID, PDF capabilities and "Open with 
 - Downloads: https://github.com/zerfert/RSPDF/releases
 - Support the project: https://github.com/sponsors/zerfert
 
-The update check stays disabled and makes no network request.
+The update channel stays disabled until a production manifest verification key is pinned. The workflow prepares an unsigned manifest. The maintainer signs it offline before publication.
 
 ## Build
 

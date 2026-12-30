@@ -17,3 +17,6 @@ pub mod startup_trace;
 pub mod text;
 #[cfg(windows)]
 pub mod transaction;
+
+#[cfg(windows)]
+pub mod update;
