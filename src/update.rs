@@ -9,6 +9,39 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 pub const PRODUCTION_KEY: Option<[u8; 64]> = None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Standalone,
+    Packaged,
+    Unknown,
+}
+
+fn package_channel(status: i32, length: u32) -> Channel {
+    match status {
+        15700 => Channel::Standalone,           // APPMODEL_ERROR_NO_PACKAGE
+        122 if length > 1 => Channel::Packaged, // ERROR_INSUFFICIENT_BUFFER
+        _ => Channel::Unknown,
+    }
+}
+
+pub fn channel() -> Channel {
+    static CHANNEL: std::sync::OnceLock<Channel> = std::sync::OnceLock::new();
+    *CHANNEL.get_or_init(|| {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentPackageFullName(length: *mut u32, name: *mut u16) -> i32;
+        }
+        let mut length = 0;
+        // SAFETY: a NULL buffer requests only the required length.
+        let status = unsafe { GetCurrentPackageFullName(&mut length, null_mut()) };
+        package_channel(status, length)
+    })
+}
+
+pub fn enabled() -> bool {
+    channel() == Channel::Standalone && PRODUCTION_KEY.is_some()
+}
+
 pub const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 32 * 1024;
 const RELEASE_URL: &str = "https://github.com/zerfert/RSPDF/releases/download/";
@@ -82,7 +115,7 @@ impl VerifiedUpdate {
         cancel: &Cancellation,
         progress: impl FnMut(u64),
     ) -> Result<(), Error> {
-        if PRODUCTION_KEY.is_none() {
+        if !enabled() {
             return Err(Error::Disabled);
         }
         if get(&self.url, self.size, output, cancel, progress)? != self.size {
@@ -150,26 +183,32 @@ fn stable_version(release: Release, installed: &Version) -> Result<Option<Versio
 }
 
 pub fn check(cancel: &Cancellation) -> Result<Option<VerifiedUpdate>, Error> {
+    if channel() != Channel::Standalone {
+        return Err(Error::Disabled);
+    }
     let key = PRODUCTION_KEY.ok_or(Error::Disabled)?;
     let installed = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| Error::InvalidRelease)?;
-    let mut metadata = Vec::new();
-    get(LATEST_URL, 1024 * 1024, &mut metadata, cancel, |_| {})?;
+    check_release(&installed, &key, |url, limit| {
+        let mut bytes = Vec::new();
+        get(url, limit, &mut bytes, cancel, |_| {})?;
+        Ok(bytes)
+    })
+}
+
+fn check_release(
+    installed: &Version,
+    key: &[u8; 64],
+    mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>, Error>,
+) -> Result<Option<VerifiedUpdate>, Error> {
+    let metadata = fetch(LATEST_URL, 1024 * 1024)?;
     let release = serde_json::from_slice(&metadata).map_err(|_| Error::InvalidRelease)?;
-    let Some(version) = stable_version(release, &installed)? else {
+    let Some(version) = stable_version(release, installed)? else {
         return Ok(None);
     };
     let base = format!("{RELEASE_URL}v{version}/update-manifest");
-    let mut manifest = Vec::new();
-    let mut signature = Vec::new();
-    get(
-        &format!("{base}.json"),
-        MAX_MANIFEST,
-        &mut manifest,
-        cancel,
-        |_| {},
-    )?;
-    get(&format!("{base}.sig"), 64, &mut signature, cancel, |_| {})?;
-    verify_manifest(&manifest, &signature, &key, &version).map(Some)
+    let manifest = fetch(&format!("{base}.json"), MAX_MANIFEST)?;
+    let signature = fetch(&format!("{base}.sig"), 64)?;
+    verify_manifest(&manifest, &signature, key, &version).map(Some)
 }
 
 type Handle = *mut c_void;
@@ -474,18 +513,22 @@ use std::path::{Path, PathBuf};
 pub struct StagedInstaller {
     path: PathBuf,
     file: Option<File>,
-    directories: Vec<File>,
+    lease: Option<File>,
+    _ancestors: Vec<File>,
+    directory: File,
     launched: bool,
 }
 
 impl Drop for StagedInstaller {
     fn drop(&mut self) {
         self.file.take();
-        if !self.launched {
-            let _ = fs::remove_file(&self.path);
-            self.directories.clear();
-            if let Some(parent) = self.path.parent() {
-                let _ = fs::remove_dir(parent);
+        if !self.launched && delete_stage_payload(&self.path) {
+            let marker_removed = self
+                .lease
+                .take()
+                .is_none_or(|lease| crate::transaction::discard_output(&lease).is_ok());
+            if marker_removed {
+                let _ = crate::transaction::discard_output(&self.directory);
             }
         }
     }
@@ -497,7 +540,7 @@ impl StagedInstaller {
         cancel: &Cancellation,
         progress: impl FnMut(u64),
     ) -> Result<Self, Error> {
-        if PRODUCTION_KEY.is_none() {
+        if !enabled() {
             return Err(Error::Disabled);
         }
         let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(Error::Storage)?);
@@ -505,25 +548,33 @@ impl StagedInstaller {
             return Err(Error::Storage);
         }
         let base = root.join(format!(
-            "RSPDF-update-{}-{}",
+            "RSPDF-update-v1-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| Error::Storage)?
                 .as_nanos()
         ));
-        let _parent =
+        let ancestors =
             crate::transaction::pin_output_directory(&base).map_err(|_| Error::Storage)?;
         create_private_directory(&base)?;
-        let path = base.join(format!("RSPDF-{}-Windows-x64-Setup.exe", update.version()));
+        let directory = reclaim_directory_handle(&base).map_err(|_| Error::Storage)?;
+        let name = format!("RSPDF-{}-Windows-x64-Setup.exe", update.version());
         let mut staged = Self {
-            path,
+            path: base.join(&name),
             file: None,
-            directories: Vec::new(),
+            lease: None,
+            _ancestors: ancestors,
+            directory,
             launched: false,
         };
-        staged.directories =
-            crate::transaction::pin_output_directory(&staged.path).map_err(|_| Error::Storage)?;
+        let mut lease = crate::transaction::reserve_output(&base.join(STAGING_LEASE))
+            .map_err(|_| Error::Storage)?;
+        let stored = lease
+            .write_all(format!("{STAGING_MAGIC}{name}").as_bytes())
+            .and_then(|()| lease.sync_all());
+        staged.lease = Some(lease);
+        stored.map_err(|_| Error::Storage)?;
         let mut writer = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -550,7 +601,7 @@ impl StagedInstaller {
     }
 
     pub fn launch(mut self) -> Result<(), Error> {
-        if PRODUCTION_KEY.is_none() {
+        if !enabled() {
             return Err(Error::Disabled);
         }
         let current = locked_installer(&self.path)?;
@@ -565,6 +616,139 @@ impl StagedInstaller {
         self.launched = true;
         Ok(())
     }
+}
+
+const STAGING_LEASE: &str = "rspdf-update.lease";
+const STAGING_MAGIC: &str = "RSPDF-UPDATE-1\n";
+
+fn is_staging_directory(name: &str) -> bool {
+    name.strip_prefix("RSPDF-update-v1-")
+        .and_then(|name| name.split_once('-'))
+        .is_some_and(|(pid, nonce)| {
+            !pid.is_empty()
+                && pid.len() <= 10
+                && !nonce.is_empty()
+                && nonce.len() <= 39
+                && pid
+                    .bytes()
+                    .chain(nonce.bytes())
+                    .all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn staging_payload(name: &str) -> bool {
+    name.strip_prefix("RSPDF-")
+        .and_then(|name| name.strip_suffix("-Windows-x64-Setup.exe"))
+        .and_then(|version| Version::parse(version).ok())
+        .is_some_and(|version| {
+            version.pre.is_empty()
+                && version.build.is_empty()
+                && name == format!("RSPDF-{version}-Windows-x64-Setup.exe")
+        })
+}
+
+pub fn recover_staging() {
+    if channel() != Channel::Standalone {
+        return;
+    }
+    let Some(root) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return;
+    };
+    if !root.is_absolute() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_staging_directory))
+        .take(32)
+    {
+        recover_directory(&entry.path());
+    }
+}
+
+fn reclaim_handle(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .access_mode(0x8001_0000) // GENERIC_READ | DELETE
+        .share_mode(0)
+        .custom_flags(0x0020_0000) // OPEN_REPARSE_POINT
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+fn reclaim_directory_handle(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .access_mode(0x0001_0080) // DELETE | FILE_READ_ATTRIBUTES
+        .share_mode(3) // deny replacement while holding directory identity
+        .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+fn delete_stage_payload(path: &Path) -> bool {
+    match reclaim_handle(path) {
+        // Windows rejects deletion while Setup still maps the image.
+        Ok(file) => crate::transaction::discard_output(&file).is_ok(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn recover_directory(directory: &Path) {
+    if !directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_staging_directory)
+    {
+        return;
+    }
+    let Ok(_ancestors) = crate::transaction::pin_output_directory(directory) else {
+        return;
+    };
+    let Ok(owned_directory) = reclaim_directory_handle(directory) else {
+        return;
+    };
+    let lease_path = directory.join(STAGING_LEASE);
+    let Ok(mut lease) = reclaim_handle(&lease_path) else {
+        return;
+    };
+    let mut marker = String::new();
+    if (&mut lease).take(160).read_to_string(&mut marker).is_err() {
+        return;
+    }
+    let payload = marker
+        .strip_prefix(STAGING_MAGIC)
+        .filter(|name| staging_payload(name));
+    if payload.is_none() && !marker.is_empty() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return };
+        let name = entry.file_name();
+        if name != STAGING_LEASE && payload.is_none_or(|payload| name != payload) {
+            return;
+        }
+    }
+    if payload.is_some_and(|name| !delete_stage_payload(&directory.join(name))) {
+        return;
+    }
+    if crate::transaction::discard_output(&lease).is_err() {
+        return;
+    }
+    drop(lease);
+    let _ = crate::transaction::discard_output(&owned_directory);
 }
 
 fn locked_installer(path: &Path) -> Result<File, Error> {

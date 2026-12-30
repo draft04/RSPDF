@@ -60,7 +60,11 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix$([char]31)$env:GITHUB_WORKSPACE=/rspdf"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '--remap-path-prefix', "$env:GITHUB_WORKSPACE=/rspdf",
+            '--remap-path-prefix', "$cargoHome=/cargo"
+          ) -join [char]31
           $env:RUSTUP_TOOLCHAIN = "1.101.0-x86_64-pc-windows-gnu"
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }

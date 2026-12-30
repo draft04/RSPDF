@@ -608,7 +608,7 @@ fn show(owner: H, mode: Mode, english: bool) -> bool {
                     232,
                     UPDATE_STATUS,
                 );
-                if rspdf::update::PRODUCTION_KEY.is_some() {
+                if rspdf::update::enabled() {
                     button(window, "", [24, height - 58, 128, 34], UPDATE_AUTO);
                     button(window, "", [165, height - 58, 150, 34], UPDATE_ACTION);
                 }
@@ -682,7 +682,8 @@ pub fn refresh_updates() {
     };
     let (mut status, action, available, auto, busy) = crate::updater_ui::display(english);
     if let Some(url) = public_urls::DOWNLOADS
-        && rspdf::update::PRODUCTION_KEY.is_none()
+        && rspdf::update::channel() == rspdf::update::Channel::Standalone
+        && !rspdf::update::enabled()
     {
         status.push_str(if english {
             "\n\nDownloads: "

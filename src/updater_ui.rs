@@ -40,7 +40,12 @@ unsafe extern "system" {
 }
 
 pub fn start(window: H) {
-    if update::PRODUCTION_KEY.is_none() {
+    if update::channel() == update::Channel::Standalone {
+        let _ = std::thread::Builder::new()
+            .name("rspdf-update-cleanup".into())
+            .spawn(update::recover_staging);
+    }
+    if !update::enabled() {
         return;
     }
     let preference = APP.with_borrow(|a| {
@@ -89,7 +94,7 @@ fn run(s: &mut UpdateState, task: impl FnOnce(Cancellation) -> Event + Send + 's
 }
 
 pub fn check() {
-    if update::PRODUCTION_KEY.is_none() {
+    if !update::enabled() {
         return;
     }
     STATE.with_borrow_mut(|s| {
@@ -230,7 +235,13 @@ pub fn launch() -> bool {
 pub fn display(english: bool) -> (String, &'static str, bool, &'static str, bool) {
     let l = |es, en| if english { en } else { es };
     STATE.with_borrow(|s| {
-        let message = if update::PRODUCTION_KEY.is_none() {
+        let message = if update::channel() == update::Channel::Packaged {
+            l(
+                "Microsoft Store gestiona las actualizaciones de esta instalación.",
+                "Updates for this installation are managed by Microsoft Store.",
+            )
+            .into()
+        } else if !update::enabled() {
             l(
                 "Canal seguro sin configurar.",
                 "Secure channel is not configured.",
