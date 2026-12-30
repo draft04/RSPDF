@@ -173,6 +173,15 @@ def main():
             or os.environ.get("GITHUB_REPOSITORY") != "zerfert/RSPDF"
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"):
         raise SystemExit("Use the dedicated Windows GitHub workflow")
+    sdk = Path(os.environ["WINDOWSSDKDIR"])
+    sdk_bin = sdk / "bin/10.0.28000.0/x64"
+    for tool in ("rc.exe", "mt.exe"):
+        resolved = shutil.which(tool)
+        expected_tool = sdk_bin / tool
+        if not resolved or not expected_tool.is_file() or Path(resolved).resolve() != expected_tool.resolve():
+            raise SystemExit(f"{tool} must resolve to the pinned x64 SDK: {expected_tool}")
+        print(f"{tool}: {resolved}", flush=True)
+    run("git", "--version")
     expected = os.environ.get("RSPDF_PDFIUM_EXPECTED_LOCK", "")
     if expected and not re.fullmatch(r"[a-fA-F0-9]{64}", expected):
         raise SystemExit("Invalid expected input hash")
@@ -201,7 +210,6 @@ def main():
     run(ninja, "--version", cwd=source, output=evidence / "ninja-version.txt")
     clang = source / "third_party/llvm-build/Release+Asserts/bin/clang-cl.exe"
     run(clang, "--version", output=evidence / "clang-version.txt")
-    sdk = Path(os.environ["WINDOWSSDKDIR"])
     vs = Path(os.environ["GYP_MSVS_OVERRIDE_PATH"])
     msvc = (vs / "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt").read_text().strip()
     dumpbin = vs / "VC/Tools/MSVC" / msvc / "bin/Hostx64/x64/dumpbin.exe"
