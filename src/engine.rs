@@ -271,6 +271,18 @@ pub const MIN_STROKE_WIDTH: f32 = 0.25;
 pub const MAX_STROKE_WIDTH: f32 = 32.0;
 
 impl AnnotationStroke {
+    pub(crate) fn valid_for(kind: AnnotationKind, stroke: Option<&Self>) -> bool {
+        match stroke {
+            Some(stroke) if kind.is_stroke() => stroke.validate(),
+            Some(stroke) if matches!(kind, AnnotationKind::Rectangle | AnnotationKind::Circle) => {
+                stroke.paths.is_empty()
+                    && (MIN_STROKE_WIDTH..=MAX_STROKE_WIDTH).contains(&stroke.width)
+            }
+            None => !kind.is_stroke(),
+            _ => false,
+        }
+    }
+
     pub fn validate(&self) -> bool {
         if !self.width.is_finite()
             || self.width < MIN_STROKE_WIDTH
@@ -406,6 +418,8 @@ pub struct ObjectLayers {
 }
 
 impl ObjectLayers {
+    /// High bit distinguishes an annotation index from a page-object index on IPC.
+    pub const ANNOTATION_INDEX: u32 = 1 << 31;
     pub const MAX_PIXELS: usize = 2 * 1024 * 1024;
 
     /// Source patch in original raster pixels, including the glyph antialiasing fringe.

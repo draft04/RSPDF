@@ -1047,10 +1047,8 @@ impl PdfDocument for AuxiliaryDocument {
         if rects.len() > 512 || rects.iter().any(|rect| !rect.is_valid()) {
             return Err(PdfError::InvalidPage);
         }
-        match (kind.is_stroke(), stroke) {
-            (true, Some(stroke)) if stroke.validate() => {}
-            (true, _) | (false, Some(_)) => return Err(PdfError::InvalidPage),
-            (false, None) => {}
+        if !AnnotationStroke::valid_for(kind, stroke) {
+            return Err(PdfError::InvalidPage);
         }
         let payload = {
             let mut writer = PayloadWriter::new();

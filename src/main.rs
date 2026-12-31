@@ -195,7 +195,6 @@ struct AnnotationDrag {
     start: (f64, f64),
     bounds: TextRect,
     resize: (bool, bool),
-    preview: Option<chrome::PreviewBitmap>,
 }
 
 #[derive(Clone, Debug)]
@@ -2004,14 +2003,11 @@ impl Reader {
         self.selected_annotation = Some((item.page, item.index));
         self.annotation_drag = Some(AnnotationDrag {
             bounds: item.rect,
-            preview: self
-                .frame
-                .as_ref()
-                .and_then(|f| chrome::PreviewBitmap::from_frame(f, item.rect)),
             item,
             start,
             resize,
         });
+        self.request_drag_layers();
         self.refresh_comments();
         true
     }
@@ -2524,11 +2520,29 @@ impl Reader {
         })
     }
 
+    fn annotation_layer_key(&self, item: &AnnotationInfo) -> Option<DragLayerKey> {
+        let frame = self
+            .frame
+            .as_ref()
+            .filter(|frame| frame.page == item.page)?;
+        Some(DragLayerKey {
+            index: ObjectLayers::ANNOTATION_INDEX | item.index,
+            generation: self.generation,
+            page: item.page,
+            size: [frame.width, frame.height],
+        })
+    }
+
     fn request_drag_layers(&mut self) {
         let Some(key) = self
-            .object_drag
+            .annotation_drag
             .as_ref()
-            .and_then(|drag| self.drag_layer_key(&drag.object))
+            .and_then(|drag| self.annotation_layer_key(&drag.item))
+            .or_else(|| {
+                self.object_drag
+                    .as_ref()
+                    .and_then(|drag| self.drag_layer_key(&drag.object))
+            })
         else {
             return;
         };
@@ -4474,6 +4488,7 @@ impl Reader {
         };
         let color = self.annotation_color.unwrap_or(AnnotationColor::YELLOW);
         let page = self.view.page;
+        let width = self.stroke_width();
         let sent = self.jobs.as_ref().is_some_and(|jobs| {
             jobs.send(Request::AddAnnotation {
                 id: ticket,
@@ -4483,7 +4498,10 @@ impl Reader {
                 color,
                 rects: vec![rect],
                 contents: None,
-                stroke: None,
+                stroke: Some(AnnotationStroke {
+                    width,
+                    paths: Vec::new(),
+                }),
                 cancel: Cancellation::default(),
             })
             .is_ok()
@@ -6027,11 +6045,15 @@ impl Reader {
                     if let Some((_, key, _)) = self.pending_drag_layers.take()
                         && Some(id.document) == self.tabs.active
                         && id.generation == self.generation
-                        && self
-                            .selected_object
-                            .as_ref()
-                            .and_then(|object| self.drag_layer_key(object))
-                            == Some(key)
+                        && (if key.index & ObjectLayers::ANNOTATION_INDEX != 0 {
+                            self.annotation_drag
+                                .as_ref()
+                                .and_then(|drag| self.annotation_layer_key(&drag.item))
+                        } else {
+                            self.selected_object
+                                .as_ref()
+                                .and_then(|object| self.drag_layer_key(object))
+                        }) == Some(key)
                         && let Ok(layers) = result
                         && let (Some(background), Some(foreground)) = (
                             chrome::PreviewBitmap::from_bgra(
@@ -6053,6 +6075,12 @@ impl Reader {
                             background,
                             foreground,
                         });
+                        if key.index & ObjectLayers::ANNOTATION_INDEX != 0 {
+                            // SAFETY: window is live on its owning thread.
+                            unsafe {
+                                InvalidateRect(self.window, null(), 0);
+                            }
+                        }
                     }
                 }
                 ResultMessage::PageObjects { id, result } if self.pending_objects == Some(id) => {
@@ -7404,11 +7432,44 @@ impl Reader {
                                 .as_ref()
                                 .map_or(item.rect, |drag| drag.bounds);
                             let rect = objects::rect_screen(page, bounds);
-                            if let Some(drag) = &self.annotation_drag
-                                && bounds != item.rect
-                                && let Some(bitmap) = &drag.preview
+                            if bounds != item.rect
+                                && let Some(key) = self.annotation_layer_key(&item)
+                                && let Some(layers) =
+                                    self.drag_layers.as_ref().filter(|layers| layers.key == key)
                             {
-                                bitmap.paint(dc, rect, 230, false);
+                                let [l, t, r, b] = ObjectLayers::crop(item.rect, key.size);
+                                let [rw, rh] = key.size;
+                                let source = [
+                                    x + (f64::from(l) * f64::from(w) / f64::from(rw)).round()
+                                        as i32,
+                                    y + (f64::from(t) * f64::from(h) / f64::from(rh)).round()
+                                        as i32,
+                                    x + (f64::from(r) * f64::from(w) / f64::from(rw)).round()
+                                        as i32,
+                                    y + (f64::from(b) * f64::from(h) / f64::from(rh)).round()
+                                        as i32,
+                                ];
+                                let old = objects::rect_screen(page, item.rect);
+                                let remap = |coord: i32, axis: usize| {
+                                    let scale = f64::from(rect[axis + 2] - rect[axis])
+                                        / f64::from((old[axis + 2] - old[axis]).max(1));
+                                    rect[axis]
+                                        + (f64::from(coord - old[axis]) * scale).round() as i32
+                                };
+                                let target = [
+                                    remap(source[0], 0),
+                                    remap(source[1], 1),
+                                    remap(source[2], 0),
+                                    remap(source[3], 1),
+                                ];
+                                layers.background.paint(dc, source, 255, false);
+                                // SAFETY: the saved paint DC clips the moved layer to the visible page.
+                                let saved = SaveDC(dc);
+                                if saved != 0 {
+                                    IntersectClipRect(dc, x, y, x + w, y + h);
+                                    layers.foreground.paint(dc, target, 255, true);
+                                    RestoreDC(dc, saved);
+                                }
                             }
                             let [l, t, r, b] = rect;
                             let marker = colors.selection_marker;

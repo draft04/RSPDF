@@ -1406,11 +1406,8 @@ impl PdfDocument for NativeDocument {
         if rects.len() > 512 || rects.iter().any(|rect| !rect.is_valid()) {
             return Err(PdfError::InvalidPage);
         }
-        match (kind.is_stroke(), stroke) {
-            (true, Some(stroke)) if stroke.validate() => {}
-            (true, _) => return Err(PdfError::InvalidPage),
-            (false, None) => {}
-            (false, Some(_)) => return Err(PdfError::InvalidPage),
+        if !AnnotationStroke::valid_for(kind, stroke) {
+            return Err(PdfError::InvalidPage);
         }
         if !kind.is_stroke() && kind != AnnotationKind::Text && rects.is_empty() {
             return Err(PdfError::InvalidPage);
@@ -1507,7 +1504,7 @@ impl PdfDocument for NativeDocument {
         let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         let mut quads = Vec::new();
         let mut ink_paths: Vec<Vec<FsPointF>> = Vec::new();
-        if let Some(stroke) = stroke {
+        if let Some(stroke) = stroke.filter(|_| kind.is_stroke()) {
             ink_paths.reserve(stroke.paths.len());
             for path in &stroke.paths {
                 let mut mapped = Vec::with_capacity(path.len());
@@ -1583,7 +1580,7 @@ impl PdfDocument for NativeDocument {
         }
         // Horizontal or vertical strokes have a zero-height or zero-width box;
         // the stroke padding below makes the stored rectangle valid.
-        let degenerate = stroke.is_some();
+        let degenerate = kind.is_stroke();
         if ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite())
             || (max_x <= min_x && !degenerate)
             || (max_y <= min_y && !degenerate)
@@ -1595,7 +1592,9 @@ impl PdfDocument for NativeDocument {
             ));
         }
         // Keep the stroke width inside the annotation rectangle.
-        let pad = stroke.map_or(0.0, |value| f64::from(value.width) / 2.0 + 1.0);
+        let pad = stroke
+            .filter(|_| kind.is_stroke())
+            .map_or(0.0, |value| f64::from(value.width) / 2.0 + 1.0);
         let rect = FsRectF {
             left: (min_x - pad) as f32,
             top: (max_y + pad) as f32,
@@ -1645,17 +1644,19 @@ impl PdfDocument for NativeDocument {
                 FPDFAnnot_SetBorder,
                 unsafe extern "system" fn(Handle, f32, f32, f32) -> i32
             );
-            let add_stroke = symbol!(
-                library,
-                FPDFAnnot_AddInkStroke,
-                unsafe extern "system" fn(Handle, *const FsPointF, usize) -> i32
-            );
             // SAFETY: annot is live and stroke.width is validated (0.25..=32).
             if unsafe { set_border(annot.get(), 0.0, 0.0, stroke.width) } == 0 {
                 return Err(PdfError::Backend(
                     "PDFium could not set the annotation border".into(),
                 ));
             }
+        }
+        if kind.is_stroke() {
+            let add_stroke = symbol!(
+                library,
+                FPDFAnnot_AddInkStroke,
+                unsafe extern "system" fn(Handle, *const FsPointF, usize) -> i32
+            );
             for path in &ink_paths {
                 // SAFETY: annot is live; path is a contiguous FS_POINTF array.
                 if unsafe { add_stroke(annot.get(), path.as_ptr(), path.len()) } < 0 {
@@ -1698,8 +1699,18 @@ impl PdfDocument for NativeDocument {
             }
         }
         let appearance = match kind {
-            AnnotationKind::Rectangle => Some(shape_appearance_content(5, &rect, color, 1.0)),
-            AnnotationKind::Circle => Some(shape_appearance_content(6, &rect, color, 1.0)),
+            AnnotationKind::Rectangle => Some(shape_appearance_content(
+                5,
+                &rect,
+                color,
+                stroke.map_or(1.0, |value| value.width),
+            )),
+            AnnotationKind::Circle => Some(shape_appearance_content(
+                6,
+                &rect,
+                color,
+                stroke.map_or(1.0, |value| value.width),
+            )),
             AnnotationKind::Line | AnnotationKind::Arrow | AnnotationKind::Ink => {
                 let width = stroke.map_or(1.0, |value| value.width);
                 Some(ink_appearance_content(&ink_paths, color, width))
@@ -1843,7 +1854,7 @@ impl PdfDocument for NativeDocument {
                     f64::NEG_INFINITY,
                     f64::NEG_INFINITY,
                 );
-                const DEVICE: i32 = 10_000;
+                const DEVICE: i32 = OBJECT_DEVICE;
                 for (px, py) in [
                     (f64::from(rect.left), f64::from(rect.top)),
                     (f64::from(rect.right), f64::from(rect.top)),
@@ -4839,7 +4850,10 @@ impl PdfDocument for NativeDocument {
         [width, height]: [i32; 2],
         cancel: &Cancellation,
     ) -> Result<ObjectLayers, PdfError> {
-        self.check_object_generation(generation)?;
+        let annotation = index & ObjectLayers::ANNOTATION_INDEX != 0;
+        if !annotation {
+            self.check_object_generation(generation)?;
+        }
         if !(1..=raster::MAX_PDFIUM_WIDTH as i32).contains(&width)
             || !(1..=raster::MAX_HEIGHT as i32).contains(&height)
             || width as u64 * height as u64 > raster::MAX_PIXELS
@@ -4849,14 +4863,65 @@ impl PdfDocument for NativeDocument {
         let page_handle = self.load_page(page, cancel)?;
         let page_raw = page_handle.get();
         let lib = &self.runtime.library;
-        let raw = page_object(page_raw, index, lib)?;
-        if !matches!(
-            object_kind(raw, lib)?,
-            PageObjectKind::Text | PageObjectKind::Image
-        ) {
-            return Err(PdfError::Unsupported);
-        }
-        let bounds = object_bounds_normalized(page_raw, raw, lib)?;
+        let get_annot = symbol!(
+            lib,
+            FPDFPage_GetAnnot,
+            unsafe extern "system" fn(Handle, i32) -> Handle
+        );
+        let close_annot = symbol!(lib, FPDFPage_CloseAnnot, Close);
+        let annotation_index = (index & !ObjectLayers::ANNOTATION_INDEX) as i32;
+        let (raw, bounds) = if annotation {
+            // SAFETY: PDFium bounds-checks the index on the live page.
+            let annot = Resource::new(
+                unsafe { get_annot(page_raw, annotation_index) },
+                close_annot,
+                || "Invalid annotation".into(),
+            )?;
+            let subtype = symbol!(
+                lib,
+                FPDFAnnot_GetSubtype,
+                unsafe extern "system" fn(Handle) -> i32
+            );
+            let get_rect = symbol!(
+                lib,
+                FPDFAnnot_GetRect,
+                unsafe extern "system" fn(Handle, *mut FsRectF) -> i32
+            );
+            let mut rect = FsRectF {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            };
+            // SAFETY: annot is live and rect is a writable FS_RECTF.
+            if !matches!(unsafe { subtype(annot.get()) }, 5 | 6 | 15)
+                || unsafe { get_rect(annot.get(), &mut rect) } == 0
+            {
+                return Err(PdfError::Unsupported);
+            }
+            let (x0, y0) =
+                page_to_display(page_raw, lib, f64::from(rect.left), f64::from(rect.top))?;
+            let (x1, y1) =
+                page_to_display(page_raw, lib, f64::from(rect.right), f64::from(rect.bottom))?;
+            (
+                std::ptr::null_mut(),
+                crate::text::TextRect {
+                    left: x0.min(x1).clamp(0.0, 1.0),
+                    top: y0.min(y1).clamp(0.0, 1.0),
+                    right: x0.max(x1).clamp(0.0, 1.0),
+                    bottom: y0.max(y1).clamp(0.0, 1.0),
+                },
+            )
+        } else {
+            let raw = page_object(page_raw, index, lib)?;
+            if !matches!(
+                object_kind(raw, lib)?,
+                PageObjectKind::Text | PageObjectKind::Image
+            ) {
+                return Err(PdfError::Unsupported);
+            }
+            (raw, object_bounds_normalized(page_raw, raw, lib)?)
+        };
         if !bounds.is_valid() {
             return Err(PdfError::InvalidPage);
         }
@@ -4911,7 +4976,7 @@ impl PdfDocument for NativeDocument {
                     width,
                     height,
                     0,
-                    if background { 1 } else { 0 },
+                    i32::from(background || annotation),
                 );
                 if background {
                     self.draw_acroform(&page_handle, page, &bitmap, [-x, -y, width, height])?;
@@ -4937,19 +5002,84 @@ impl PdfDocument for NativeDocument {
             set,
             objects: Vec::new(),
         };
-        // SAFETY: all object pointers are borrowed from the live page. No content is generated.
-        let background = unsafe {
-            let mut active = 0;
-            if get(raw, &mut active) == 0 || active == 0 || set(raw, 0) == 0 {
-                return Err(PdfError::Unsupported);
+        let get_flags = symbol!(
+            lib,
+            FPDFAnnot_GetFlags,
+            unsafe extern "system" fn(Handle) -> i32
+        );
+        let set_flags = symbol!(
+            lib,
+            FPDFAnnot_SetFlags,
+            unsafe extern "system" fn(Handle, i32) -> i32
+        );
+        struct RestoreFlags {
+            set: unsafe extern "system" fn(Handle, i32) -> i32,
+            items: Vec<(Resource, i32)>,
+        }
+        impl Drop for RestoreFlags {
+            fn drop(&mut self) {
+                for (annot, flags) in &self.items {
+                    // SAFETY: the owning page outlives this guard.
+                    unsafe {
+                        (self.set)(annot.get(), *flags);
+                    }
+                }
             }
-            restore.objects.push((raw, active));
-            render_crop(true)?
+        }
+        let hide = |slot, guard: &mut RestoreFlags| -> Result<(), PdfError> {
+            // SAFETY: PDFium bounds-checks the index and the guard owns the annotation handle.
+            let annot = Resource::new(unsafe { get_annot(page_raw, slot) }, close_annot, || {
+                "Invalid annotation".into()
+            })?;
+            let flags = unsafe { get_flags(annot.get()) };
+            if flags & 2 == 0 {
+                if unsafe { set_flags(annot.get(), flags | 2) } == 0 {
+                    return Err(PdfError::Unsupported);
+                }
+                guard.items.push((annot, flags));
+            }
+            Ok(())
         };
-        let foreground = unsafe {
-            if set(raw, 1) == 0 {
-                return Err(PdfError::Unsupported);
-            }
+        let mut hidden = RestoreFlags {
+            set: set_flags,
+            items: Vec::new(),
+        };
+        // SAFETY: pointers refer to the live page; the guards restore temporary render state.
+        let annot_count = symbol!(
+            lib,
+            FPDFPage_GetAnnotCount,
+            unsafe extern "system" fn(Handle) -> i32
+        );
+        let (background, foreground) = unsafe {
+            let background = if annotation {
+                hide(annotation_index, &mut hidden)?;
+                let background = render_crop(true)?;
+                for (annot, flags) in &hidden.items {
+                    if set_flags(annot.get(), *flags) == 0 {
+                        return Err(PdfError::Unsupported);
+                    }
+                }
+                hidden.items.clear();
+                let num = annot_count(page_raw);
+                for slot in 0..num {
+                    cancel.check()?;
+                    if slot != annotation_index {
+                        hide(slot, &mut hidden)?;
+                    }
+                }
+                background
+            } else {
+                let mut active = 0;
+                if get(raw, &mut active) == 0 || active == 0 || set(raw, 0) == 0 {
+                    return Err(PdfError::Unsupported);
+                }
+                restore.objects.push((raw, active));
+                let background = render_crop(true)?;
+                if set(raw, 1) == 0 {
+                    return Err(PdfError::Unsupported);
+                }
+                background
+            };
             for slot in 0..count(page_raw) {
                 let object = at(page_raw, slot);
                 let mut active = 0;
@@ -4963,7 +5093,7 @@ impl PdfDocument for NativeDocument {
                     restore.objects.push((object, active));
                 }
             }
-            render_crop(false)?
+            (background, render_crop(false)?)
         };
         Ok(ObjectLayers {
             width: w,
@@ -6377,6 +6507,12 @@ fn shape_appearance_content(
     {
         return String::new();
     }
+    // PDFium uses /Rect as the form /BBox. Keep the entire stroke inside it,
+    // with sub-point clearance for rasterization and PDF coordinate rounding.
+    let clearance = ((x1 - x0).min(y1 - y0) * 0.05).min(0.05);
+    let width = width.min((x1 - x0).min(y1 - y0) - 4.0 * clearance);
+    let inset = width / 2.0 + clearance;
+    let (x0, y0, x1, y1) = (x0 + inset, y0 + inset, x1 - inset, y1 - inset);
     if subtype == 5 {
         return format!(
             "{red:.3} {green:.3} {blue:.3} RG {width:.3} w {x0:.3} {y0:.3} {:.3} {:.3} re S",
@@ -6423,7 +6559,7 @@ fn ink_appearance_content(paths: &[Vec<FsPointF>], color: AnnotationColor, width
     let green = f32::from(color.green) / 255.0;
     let blue = f32::from(color.blue) / 255.0;
     let width = where_width(width);
-    let mut content = format!("{red:.3} {green:.3} {blue:.3} RG {width:.3} w ");
+    let mut content = format!("{red:.3} {green:.3} {blue:.3} RG {width:.3} w 1 J 1 j ");
     let mut segments = 0usize;
     for path in paths {
         if let Some(first) = path.first() {
@@ -6536,6 +6672,28 @@ fn rebuild_appearance(annot: Handle, library: &Library) -> Result<(), PdfError> 
             buffer.truncate(written.min(points));
             total += buffer.len();
             paths.push(buffer);
+        }
+        let pad = where_width(width) / 2.0 + 1.0;
+        let mut extents = FsRectF {
+            left: f32::INFINITY,
+            top: f32::NEG_INFINITY,
+            right: f32::NEG_INFINITY,
+            bottom: f32::INFINITY,
+        };
+        for point in paths.iter().flatten() {
+            extents.left = extents.left.min(point.x - pad);
+            extents.right = extents.right.max(point.x + pad);
+            extents.bottom = extents.bottom.min(point.y - pad);
+            extents.top = extents.top.max(point.y + pad);
+        }
+        let set_rect = symbol!(
+            library,
+            FPDFAnnot_SetRect,
+            unsafe extern "system" fn(Handle, *const FsRectF) -> i32
+        );
+        // SAFETY: the rectangle encloses the validated paths and the live annotation.
+        if unsafe { set_rect(annot, &extents) } == 0 {
+            return Err(PdfError::InvalidPage);
         }
         ink_appearance_content(&paths, color, width)
     } else {

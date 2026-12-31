@@ -551,7 +551,7 @@ impl Server {
                 let stroke = if has_stroke != 0 {
                     let width = reader.f64().map_err(RequestError::protocol)? as f32;
                     let path_count = reader.u32().map_err(RequestError::protocol)? as usize;
-                    if path_count == 0 || path_count > MAX_STROKE_PATHS {
+                    if path_count > MAX_STROKE_PATHS {
                         return Err(RequestError::invalid("Invalid stroke path count"));
                     }
                     let mut paths = Vec::with_capacity(path_count);
@@ -581,9 +581,7 @@ impl Server {
                     None
                 };
                 reader.finish().map_err(RequestError::protocol)?;
-                if kind.is_stroke() != stroke.is_some()
-                    || stroke.as_ref().is_some_and(|value| !value.validate())
-                {
+                if !AnnotationStroke::valid_for(kind, stroke.as_ref()) {
                     return Err(RequestError::invalid("Invalid stroke annotation"));
                 }
                 let document = self.require_document()?;
