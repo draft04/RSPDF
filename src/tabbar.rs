@@ -16,11 +16,9 @@ const ACTIVATE: usize = 200;
 const CLOSE: usize = 201;
 const MORE: usize = 202;
 const START_MENU: usize = 1;
-const TAB_WIDTH: i32 = 200;
-const MIN_TAB_WIDTH: i32 = 88;
-const CLOSE_WIDTH: i32 = 28;
-const MORE_WIDTH: i32 = 32;
-const GAP: i32 = 4;
+const CLOSE_WIDTH: i32 = metrics::TAB_CLOSE_WIDTH;
+const MORE_WIDTH: i32 = metrics::TAB_OVERFLOW_WIDTH;
+const GAP: i32 = metrics::GRID;
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -71,8 +69,8 @@ fn caption(path: &Path) -> String {
 fn visible_range(total: usize, active: usize, width: i32, dpi: i32) -> std::ops::Range<usize> {
     let px = |dip| metrics::pixels(dip, dpi);
     let available = (width - px(2 * GAP + MORE_WIDTH)).max(0);
-    let capacity = if available >= px(MIN_TAB_WIDTH + GAP) {
-        (available / px(TAB_WIDTH + GAP).max(1)).max(1) as usize
+    let capacity = if available >= px(metrics::TAB_MIN_WIDTH + GAP) {
+        (available / px(metrics::TAB_PREFERRED_WIDTH + GAP).max(1)).max(1) as usize
     } else {
         0
     };
@@ -339,7 +337,14 @@ fn place(strip: &Strip, width: i32, dpi: i32) {
             }
         }
     };
-    let tab_width = px(TAB_WIDTH).min((width - px(3 * GAP + MORE_WIDTH)).max(0));
+    let count = strip.buttons.len().max(1) as i32;
+    let reserved = if strip.items.len() > strip.buttons.len() {
+        px(MORE_WIDTH)
+    } else {
+        0
+    };
+    let tab_width =
+        ((width - reserved - (count + 2) * px(GAP)) / count).clamp(0, px(metrics::TAB_MAX_WIDTH));
     for &(_, main, close) in &strip.buttons {
         let main_width = tab_width - px(CLOSE_WIDTH);
         place(main, x, main_width);
@@ -529,9 +534,9 @@ mod tests {
         for dpi in [96, 120, 144, 192] {
             let normal = metrics::pixels(1024, dpi);
             let narrow = metrics::pixels(430, dpi);
-            assert_eq!(visible_range(10, 8, normal, dpi), 5..9);
-            assert_eq!(visible_range(10, 0, narrow, dpi), 0..1);
-            assert_eq!(visible_range(10, 8, narrow, dpi), 8..9);
+            assert_eq!(visible_range(10, 8, normal, dpi), 3..9);
+            assert_eq!(visible_range(10, 0, narrow, dpi), 0..2);
+            assert_eq!(visible_range(10, 8, narrow, dpi), 7..9);
             assert!(visible_range(10, 8, 50, dpi).is_empty());
             assert!(visible_range(0, 0, normal, dpi).is_empty());
         }

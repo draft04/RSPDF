@@ -6,9 +6,7 @@ use std::{
     ptr::{null, null_mut},
 };
 #[link(name = "user32")]
-unsafe extern "system" {
-    fn GetWindow(window: H, command: u32) -> H;
-}
+unsafe extern "system" {}
 
 const TAB: u32 = 0x10000;
 const EDIT: u32 = TAB | 0x80;
@@ -819,31 +817,10 @@ pub unsafe extern "system" fn handle(window: H, message: u32, w: usize, l: H) ->
                 })
                 .unwrap_or(next)
                 .max(1);
-            // SAFETY: Windows supplies suggested bounds and children belong to this dialog.
-            unsafe {
-                let [l, t, r, b] = *(l as *const [i32; 4]);
-                SetWindowPos(window, 0, l, t, r - l, b - t, 0x14);
-                let scale = |value: i32| {
-                    (f64::from(value) * f64::from(next) / f64::from(old)).round() as i32
-                };
-                let mut child = GetWindow(window, 5);
-                while child != 0 {
-                    let mut rect = [0; 4];
-                    GetWindowRect(child, &mut rect);
-                    let mut point = [rect[0], rect[1]];
-                    ScreenToClient(window, &mut point);
-                    SetWindowPos(
-                        child,
-                        0,
-                        scale(point[0]),
-                        scale(point[1]),
-                        scale(rect[2] - rect[0]),
-                        scale(rect[3] - rect[1]),
-                        0x14,
-                    );
-                    child = GetWindow(child, 2);
-                }
-                InvalidateRect(window, null(), 0);
+            if l != 0 {
+                // SAFETY: WM_DPICHANGED supplies a readable suggested RECT.
+                let suggested = unsafe { *(l as *const [i32; 4]) };
+                resize_tool_for_dpi(window, suggested, old, next);
             }
             0
         }

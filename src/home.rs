@@ -54,57 +54,93 @@ pub struct HomeLayout {
     pub clear: [i32; 4],
 }
 
-pub fn layout(canvas: [i32; 4], dpi: i32) -> HomeLayout {
+pub fn layout(canvas: [i32; 4], dpi: i32, entries: usize) -> HomeLayout {
     let px = |value| metrics::pixels(value, dpi).max(0);
     let [x0, y0, x1, y1] = canvas;
     let width_available = (x1 - x0).max(0);
-    let pad = px(metrics::HOME_PADDING).min(width_available / 4);
-    let content = width_available
-        .saturating_sub(2 * pad)
+    let height = (y1 - y0).max(0);
+    let pad = px(metrics::HOME_PADDING)
+        .min(width_available / 8)
+        .min(height / 12);
+    let content = (width_available * 4 / 5)
+        .max(px(440).min(width_available - 2 * pad))
         .min(px(metrics::HOME_MAX_WIDTH));
     let left = x0 + (width_available - content) / 2;
     let right = left + content;
-    let mut y = y0 + px(metrics::HOME_PADDING);
-
-    let title_height = px(metrics::HOME_TITLE_HEIGHT);
-    let title = [left, y, right, y + title_height];
-    y += title_height + px(metrics::GRID);
-
-    let line_height = px(metrics::HOME_LINE_HEIGHT);
-    let welcome = [left, y, right, y + line_height];
-    y += line_height + px(metrics::HOME_GAP);
-
-    let drop_height = px(metrics::HOME_DROP_HEIGHT);
-    let drop = [left, y, right, y + drop_height];
-    y += drop_height + px(metrics::HOME_GAP);
-
-    let button_height = px(metrics::HOME_BUTTON_HEIGHT);
-    let button_width = px(metrics::HOME_BUTTON_WIDTH).min(content);
-    let button_left = left + (content - button_width) / 2;
-    let open = [
+    let wide = content >= px(720);
+    let top = y0 + pad;
+    let bottom = (y1 - pad).max(top);
+    let height = bottom - top;
+    // Keep usable list space even in short windows; use the usual DIP sizes when they fit.
+    let compact = |dip| {
+        let reference = px(if wide { 240 } else { 440 }).max(1);
+        px(dip) * height.min(reference) / reference
+    };
+    let row = |left, y: i32, right, height: i32| [left, y, right, (y + height).min(bottom)];
+    let title = row(left, top, right, compact(metrics::HOME_TITLE_HEIGHT));
+    let welcome = row(
+        left,
+        title[3] + compact(metrics::GRID),
+        right,
+        compact(metrics::HOME_LINE_HEIGHT),
+    );
+    let gap = compact(metrics::HOME_GAP);
+    let gutter = px(24).min(content / 8);
+    let opening_right = if wide {
+        left + (content - gutter) * 2 / 5
+    } else {
+        right
+    };
+    let drop = row(
+        left,
+        welcome[3] + gap,
+        opening_right,
+        compact(metrics::HOME_DROP_HEIGHT),
+    );
+    let button_width = px(metrics::HOME_BUTTON_WIDTH).min(opening_right - left);
+    let button_left = left + (opening_right - left - button_width) / 2;
+    let open = row(
         button_left,
-        y,
+        drop[3] + gap,
         button_left + button_width,
-        y + button_height,
-    ];
-    y += button_height + px(2 * metrics::HOME_GAP);
-
-    let heading_height = px(metrics::HOME_HEADING_HEIGHT);
-    let heading = [left, y, right, y + heading_height];
-    y += heading_height;
-
-    let notice_height = px(metrics::HOME_NOTICE_HEIGHT);
-    let notice = [left, y, right, y + notice_height];
-    y += notice_height;
-
-    let action_height = px(metrics::HOME_ACTION_HEIGHT);
-    let gap = px(2 * metrics::GRID);
-    let actions_top = (y1 - px(metrics::HOME_PADDING) - action_height).max(y);
-    let actions_bottom = actions_top + action_height;
-    let list = [left, y, right, (actions_top - px(metrics::GRID)).max(y)];
-    let half = content.saturating_sub(gap) / 2;
-    let remove = [left, actions_top, left + half, actions_bottom];
-    let clear = [left + half + gap, actions_top, right, actions_bottom];
+        compact(metrics::HOME_BUTTON_HEIGHT),
+    );
+    let (recent_left, recent_top) = if wide {
+        (opening_right + gutter, drop[1])
+    } else {
+        (left, (open[3] + 2 * gap).min(bottom))
+    };
+    let heading = row(
+        recent_left,
+        recent_top,
+        right,
+        compact(metrics::HOME_HEADING_HEIGHT),
+    );
+    let notice = row(
+        recent_left,
+        heading[3],
+        right,
+        compact(metrics::HOME_NOTICE_HEIGHT),
+    );
+    let action_height = if entries == 0 {
+        0
+    } else {
+        compact(metrics::HOME_ACTION_HEIGHT)
+    };
+    let list_height = if entries == 0 { px(52) } else { px(480) };
+    let list_bottom = (notice[3] + list_height)
+        .min(bottom - action_height - gap)
+        .max(notice[3]);
+    let list = [recent_left, notice[3], right, list_bottom];
+    let actions_top = (list_bottom + gap).min(bottom);
+    let half = (right - recent_left).saturating_sub(gap) / 2;
+    let remove = row(recent_left, actions_top, recent_left + half, action_height);
+    let clear = row(
+        (recent_left + half + gap).min(right),
+        actions_top,
+        right,
+        action_height,
+    );
     HomeLayout {
         title,
         welcome,
@@ -177,6 +213,7 @@ struct State {
     remove_enabled: bool,
     clear_enabled: bool,
     icon: H,
+    dpi: i32,
 }
 
 impl Default for State {
@@ -194,6 +231,7 @@ impl Default for State {
             remove_enabled: false,
             clear_enabled: false,
             icon: 0,
+            dpi: 0,
         }
     }
 }
@@ -448,13 +486,25 @@ pub fn sync(
             return repair_focus(&state, parent, previous_focus);
         }
         let canvas = crate::chrome::Layout::new([0, 0, width, height], dpi, false).canvas;
-        let geometry = layout(canvas, dpi);
+        let geometry = layout(canvas, dpi, entries.len());
         let changed = state.items.len() != entries.len()
             || state
                 .items
                 .iter()
                 .zip(entries)
                 .any(|((path, _), entry)| path != &entry.path);
+        if state.dpi != dpi {
+            state.dpi = dpi;
+            // SAFETY: update the owned listbox at the same DPI used by its paint layout.
+            unsafe {
+                SendMessageW(
+                    state.list,
+                    LB_SETITEMHEIGHT,
+                    0,
+                    metrics::pixels(metrics::HOME_LIST_ITEM_HEIGHT, dpi) as H,
+                );
+            }
+        }
         if changed {
             // SAFETY: query the owned listbox selection before rebuilding its items.
             let previous = unsafe { SendMessageW(state.list, LB_GETCURSEL, 0, 0) } as i32;
@@ -472,12 +522,6 @@ pub fn sync(
             // SAFETY: list is an owned child; item text is copied by the listbox.
             unsafe {
                 SendMessageW(state.list, LB_RESETCONTENT, 0, 0);
-                SendMessageW(
-                    state.list,
-                    LB_SETITEMHEIGHT,
-                    0,
-                    metrics::pixels(metrics::HOME_LIST_ITEM_HEIGHT, dpi) as H,
-                );
                 for (_, name) in &state.items {
                     SendMessageW(state.list, LB_ADDSTRING, 0, wide(name).as_ptr() as H);
                 }
@@ -531,8 +575,8 @@ pub fn sync(
         show(state.open, true);
         show(state.heading, true);
         show(state.list, !state.items.is_empty());
-        show(state.remove, true);
-        show(state.clear, true);
+        show(state.remove, !state.items.is_empty());
+        show(state.clear, !state.items.is_empty());
         let remove_enabled = state.selected >= 0 && (state.selected as usize) < state.items.len();
         let clear_enabled = !state.items.is_empty();
         set_enabled(state.remove, remove_enabled, &mut state.remove_enabled);
@@ -654,7 +698,7 @@ pub fn paint(
     entries: usize,
     notice: Option<&str>,
 ) {
-    let geometry = layout(canvas, dpi);
+    let geometry = layout(canvas, dpi, entries);
     let texts = texts(english);
     let px = |value| metrics::pixels(value, dpi).max(0);
     let border = px(1).max(1);
@@ -1036,9 +1080,17 @@ mod tests {
     fn home_layout_stays_inside_canvas_and_does_not_overlap() {
         for dpi in [96, 120, 144, 192] {
             let scale = |value: i32| value * dpi / 96;
-            for (width, height) in [(1024, 708), (510, 538), (430, 500)] {
+            for (width, height) in [
+                (1024, 708),
+                (510, 538),
+                (430, 500),
+                (1366, 768),
+                (1920, 1080),
+                (2560, 1440),
+                (3440, 1440),
+            ] {
                 let canvas = [0, 0, scale(width), scale(height)];
-                let geometry = layout(canvas, dpi);
+                let geometry = layout(canvas, dpi, 40);
                 let clickable = [
                     ("open", geometry.open),
                     ("list", geometry.list),
@@ -1067,6 +1119,20 @@ mod tests {
                 let inner = list_inner(geometry.list, dpi);
                 assert!(inner[2] > inner[0] && inner[3] > inner[1]);
             }
+        }
+    }
+
+    #[test]
+    fn wide_home_uses_two_columns_and_keeps_empty_history_compact() {
+        for dpi in [96, 120, 144, 192] {
+            let px = |value| metrics::pixels(value, dpi);
+            let canvas = [0, 0, px(1366), px(768)];
+            let empty = layout(canvas, dpi, 0);
+            let populated = layout(canvas, dpi, 40);
+            assert!(empty.drop[2] < empty.list[0]);
+            assert_eq!(empty.list[3] - empty.list[1], px(52));
+            assert!(populated.list[3] - populated.list[1] > px(52));
+            assert_eq!(empty.remove[1], empty.remove[3]);
         }
     }
 

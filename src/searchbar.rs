@@ -1,7 +1,7 @@
 //! Compact overlay search bar with native EDIT, BUTTON and STATIC controls.
 use crate::{
-    chrome::{fill, label},
-    design::{Palette, metrics},
+    chrome::{fill, label_role},
+    design::{Palette, TextRole, metrics},
     wide,
     win::*,
 };
@@ -164,64 +164,104 @@ pub fn create(parent: H, instance: H, english: bool) -> Controls {
     controls
 }
 
-/// Overlay bar rectangle at the top-right of the canvas.
-pub fn rect(canvas: [i32; 4], dpi: i32) -> [i32; 4] {
-    let px = |value: i32| metrics::pixels(value, dpi);
-    let gap = px(metrics::GRID);
-    let canvas_width = (canvas[2] - canvas[0]).max(1);
-    let width = px(680)
-        .min(canvas_width - 2 * gap)
-        .max(px(320).min(canvas_width - 2 * gap));
-    let height = px(40);
-    [
-        canvas[2] - gap - width,
-        canvas[1] + gap,
-        canvas[2] - gap,
-        canvas[1] + gap + height,
-    ]
+struct BarGeometry {
+    outer: [i32; 4],
+    // Edit, status, previous, next, case, whole word, close.
+    controls: [[i32; 4]; 7],
 }
 
-/// Positions the overlay bar controls and toggles their visibility.
-pub fn layout(controls: &Controls, canvas: [i32; 4], dpi: i32, visible: bool) -> [i32; 4] {
-    let px = |value: i32| metrics::pixels(value, dpi);
-    let padding = px(6);
-    let inner_gap = px(metrics::GRID);
-    let rect = rect(canvas, dpi);
-    let width = rect[2] - rect[0];
-    let height = rect[3] - rect[1];
-    let fixed = [
-        (controls.status, px(220)),
-        (controls.prev, px(28)),
-        (controls.next, px(28)),
-        (controls.case, px(32)),
-        (controls.word, px(58)),
-        (controls.close, px(28)),
-    ];
-    let used: i32 = fixed.iter().map(|(_, w)| *w).sum::<i32>() + inner_gap * 6 + padding * 2;
-    let edit_width = (width - used).max(px(48));
-    let top = rect[1] + (height - px(28)) / 2;
-    let mut x = rect[0] + padding;
-    let place = |handle: H, x: i32, w: i32, show: bool| {
-        if handle == 0 {
-            return;
-        }
-        // SAFETY: handles are owned children of the live main window.
-        unsafe {
-            ShowWindow(handle, if visible { 5 } else { 0 });
-            if show && visible {
-                MoveWindow(handle, x, top, w, px(28), 1);
-            }
+fn geometry(canvas: [i32; 4], dpi: i32) -> BarGeometry {
+    let px = |value| metrics::pixels(value, dpi);
+    let gap = px(metrics::GRID);
+    let pad = px(metrics::SEARCH_PADDING);
+    let control = px(metrics::CONTROL_HEIGHT_COMPACT);
+    let width = (canvas[2] - canvas[0] - 2 * gap).clamp(0, px(metrics::SEARCH_MAX_WIDTH));
+    let wrap = width < px(metrics::SEARCH_WRAP_WIDTH);
+    let height = 2 * pad + control + if wrap { gap + control } else { 0 };
+    let right = canvas[2] - gap;
+    let top = canvas[1] + gap;
+    let left = right - width;
+    let mut controls = [[0; 4]; 7];
+    let mut row = |y, items: &[(usize, i32)]| {
+        let mut x = left + pad;
+        for &(id, width) in items {
+            let end = (x + width.max(0)).min(right - pad).max(x);
+            controls[id] = [x, y, end, y + control];
+            x = (end + gap).min(right - pad).max(left + pad);
         }
     };
-    place(controls.edit, x, edit_width, true);
-    x += edit_width + inner_gap;
-    place(controls.status, x, px(220), true);
-    x += px(220) + inner_gap;
-    for (handle, w) in &fixed[1..] {
-        place(*handle, x, *w, true);
-        x += *w + inner_gap;
+    let usable = (width - 2 * pad).max(0);
+    let word = px(54);
+    let navigation = [control, control, control, word];
+    let used = navigation.iter().sum::<i32>();
+    if wrap {
+        row(top + pad, &[(0, usable - control - gap), (6, control)]);
+        let available = (usable - 4 * gap).max(0);
+        let status = (available - used).max(0);
+        row(
+            top + pad + control + gap,
+            &[
+                (1, status),
+                (2, control),
+                (3, control),
+                (4, control),
+                (5, word),
+            ],
+        );
+    } else {
+        let content = usable - used - control - 6 * gap;
+        let status = (content / 2).min(px(metrics::SEARCH_STATUS_MAX_WIDTH));
+        row(
+            top + pad,
+            &[
+                (0, content - status),
+                (1, status),
+                (2, control),
+                (3, control),
+                (4, control),
+                (5, word),
+                (6, control),
+            ],
+        );
     }
-    rect
+    BarGeometry {
+        outer: [left, top, right, top + height],
+        controls,
+    }
+}
+
+/// Overlay bar rectangle at the top-right of the canvas.
+pub fn rect(canvas: [i32; 4], dpi: i32) -> [i32; 4] {
+    geometry(canvas, dpi).outer
+}
+
+pub fn layout(controls: &Controls, canvas: [i32; 4], dpi: i32, visible: bool) -> [i32; 4] {
+    let bar = geometry(canvas, dpi);
+    for (handle, [left, top, right, bottom]) in [
+        controls.edit,
+        controls.status,
+        controls.prev,
+        controls.next,
+        controls.case,
+        controls.word,
+        controls.close,
+    ]
+    .into_iter()
+    .zip(bar.controls)
+    {
+        if handle == 0 {
+            continue;
+        }
+        let show = visible && left < right;
+        // SAFETY: handles are owned children of the live main window.
+        unsafe {
+            if show {
+                MoveWindow(handle, left, top, right - left, bottom - top, 1);
+            }
+            ShowWindow(handle, if show { 5 } else { 0 });
+        }
+    }
+    bar.outer
 }
 
 pub fn set_status(controls: &Controls, text: &str) {
@@ -334,14 +374,21 @@ pub fn draw(
             colors.accent,
         );
     }
-    label(item.dc, rect, text, foreground, 0x25);
+    label_role(
+        item.dc,
+        rect,
+        text,
+        foreground,
+        0x25,
+        TextRole::Caption,
+        dpi,
+    );
     if item.state & 8 != 0 {
         // SAFETY: draws focus only within the item's live DC.
         unsafe {
             DrawFocusRect(item.dc, &rect);
         }
     }
-    let _ = dpi;
     true
 }
 
@@ -351,7 +398,7 @@ mod tests {
 
     #[test]
     fn overlay_bar_scales_with_dpi_and_stays_in_canvas() {
-        for dpi in [96, 120, 144, 192] {
+        for dpi in [96, 120, 144, 168, 192] {
             let scale = dpi as f64 / 96.0;
             let canvas = [
                 (160.0 * scale) as i32,
@@ -361,15 +408,36 @@ mod tests {
             ];
             let bar = rect(canvas, dpi);
             let gap = metrics::pixels(metrics::GRID, dpi);
-            assert_eq!(bar[3] - bar[1], metrics::pixels(40, dpi));
+            assert_eq!(
+                bar[3] - bar[1],
+                2 * metrics::pixels(metrics::SEARCH_PADDING, dpi)
+                    + metrics::pixels(metrics::CONTROL_HEIGHT_COMPACT, dpi)
+            );
             assert_eq!(bar[2], canvas[2] - gap);
             assert_eq!(bar[1], canvas[1] + gap);
             assert!(bar[0] >= canvas[0] + gap);
             assert!(bar[2] - bar[0] <= metrics::pixels(680, dpi));
         }
-        let narrow = rect([0, 0, 340, 300], 96);
-        assert_eq!(narrow[0], 4);
-        assert_eq!(narrow[2], 336);
-        assert_eq!(narrow[2] - narrow[0], 332);
+        let narrow = geometry([0, 0, 340, 300], 96);
+        assert_eq!(narrow.outer, [4, 4, 336, 76]);
+        assert!(narrow.controls[6][3] < narrow.controls[2][1]);
+    }
+
+    #[test]
+    fn search_controls_fit_usable_canvas_at_desktop_geometries() {
+        for dpi in [96, 120, 144, 168, 192] {
+            for width in [1366, 1920, 2560, 3840, 3440] {
+                for canvas_width in [width, metrics::pixels(240, dpi)] {
+                    let bar = geometry([64, 120, 64 + canvas_width, 700], dpi);
+                    for (i, a) in bar.controls.iter().enumerate() {
+                        assert!(a[0] >= bar.outer[0] && a[2] <= bar.outer[2]);
+                        assert!(a[1] >= bar.outer[1] && a[3] <= bar.outer[3]);
+                        for b in &bar.controls[i + 1..] {
+                            assert!(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

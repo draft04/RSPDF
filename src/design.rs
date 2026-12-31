@@ -116,9 +116,25 @@ pub mod metrics {
     pub const CONTROL_INSET: i32 = GRID;
     pub const CONTROL_HEIGHT: i32 = 8 * GRID;
     pub const CONTROL_GAP: i32 = GRID;
+    pub const CONTROL_ICON: i32 = 20;
+    pub const CONTROL_HEIGHT_COMPACT: i32 = 7 * GRID;
+    pub const WORKSPACE_GAP: i32 = GRID;
+    pub const WORKSPACE_MIN: i32 = 80;
+    pub const WORKSPACE_MAX: i32 = 100;
+    pub const TOOLBAR_STATUS_WIDTH: i32 = 92;
+    pub const TOOLBAR_STATUS_GAP: i32 = 2 * GRID;
+    pub const TAB_MIN_WIDTH: i32 = 96;
+    pub const TAB_PREFERRED_WIDTH: i32 = 156;
+    pub const TAB_MAX_WIDTH: i32 = 200;
+    pub const TAB_CLOSE_WIDTH: i32 = CONTROL_HEIGHT_COMPACT;
+    pub const TAB_OVERFLOW_WIDTH: i32 = CONTROL_HEIGHT;
+    pub const SEARCH_MAX_WIDTH: i32 = 680;
+    pub const SEARCH_WRAP_WIDTH: i32 = 416;
+    pub const SEARCH_PADDING: i32 = 6;
+    pub const SEARCH_STATUS_MAX_WIDTH: i32 = 220;
     pub const CONTROL_WIDTHS: [i32; 7] = [104, 32, 32, 32, 32, 32, 32];
     pub const HOME_PADDING: i32 = 6 * GRID;
-    pub const HOME_MAX_WIDTH: i32 = 140 * GRID;
+    pub const HOME_MAX_WIDTH: i32 = 1440;
     pub const HOME_GAP: i32 = 3 * GRID;
     pub const HOME_TITLE_HEIGHT: i32 = 8 * GRID;
     pub const HOME_LINE_HEIGHT: i32 = 6 * GRID;
@@ -132,7 +148,8 @@ pub mod metrics {
 
     pub fn pixels(dip: i32, dpi: i32) -> i32 {
         let dpi = if dpi > 0 { dpi } else { BASE_DPI };
-        (i64::from(dip) * i64::from(dpi) / i64::from(BASE_DPI)) as i32
+        let scaled = i64::from(dip) * i64::from(dpi);
+        ((scaled + scaled.signum() * i64::from(BASE_DPI / 2)) / i64::from(BASE_DPI)) as i32
     }
 }
 

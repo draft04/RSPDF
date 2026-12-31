@@ -18,9 +18,9 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(r: [i32; 4], dpi: i32, rail: bool) -> Self {
-        Self::with_bar(r, dpi, rail, false)
+        Self::with_bar(r, dpi, if rail { metrics::PANEL_WIDTH } else { 0 }, false)
     }
-    pub fn with_bar(r: [i32; 4], dpi: i32, rail: bool, bar: bool) -> Self {
+    pub fn with_bar(r: [i32; 4], dpi: i32, rail_width: i32, bar: bool) -> Self {
         let mut layout = Self {
             canvas: [0, 0, r[2], r[3]],
             dpi,
@@ -29,8 +29,8 @@ impl Layout {
             .dip(metrics::TOOLBAR_HEIGHT + metrics::TAB_HEIGHT)
             .min(r[3]);
         let bottom = (Self::context_top(r[3], dpi, bar)).max(top);
-        let left = if rail && r[2] >= layout.dip(metrics::PANEL_MIN_WINDOW) {
-            layout.dip(metrics::PANEL_WIDTH)
+        let left = if rail_width > 0 && r[2] >= layout.dip(metrics::PANEL_MIN_WINDOW) {
+            layout.dip(rail_width).min(r[2] / 3)
         } else {
             0
         };

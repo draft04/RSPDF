@@ -10,8 +10,8 @@
 #ifndef StageDir
   #define StageDir "..\..\target\installer\stage"
 #endif
-#ifndef WizardSmallImage
-  #define WizardSmallImage "..\..\target\installer\wizard-small.bmp"
+#ifndef WizardBrandImage
+  #define WizardBrandImage "..\..\target\installer\wizard-brand.png"
 #endif
 
 [Setup]
@@ -44,7 +44,10 @@ SetupIconFile=..\..\assets\branding\rspdf.ico
 UninstallDisplayIcon={app}\rspdf.exe
 UninstallDisplayName=RSPDF {#AppVersion}
 WizardStyle=modern
-WizardSmallImageFile={#WizardSmallImage}
+WizardSmallImageFile=..\..\assets\branding\icon.png
+WizardImageFile={#WizardBrandImage}
+WizardSizePercent=126,120
+UsePreviousTasks=no
 LicenseFile=..\..\LICENSE-RSPDF
 Compression=lzma2
 SolidCompression=yes
@@ -58,8 +61,8 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-english.TaskDefaultApp=Set RSPDF as the default PDF reader (opens Windows Settings)
-spanish.TaskDefaultApp=Establecer RSPDF como lector PDF predeterminado (abre Configuración de Windows)
+english.TaskDefaultApp=Set RSPDF as default PDF reader (confirm in Windows)
+spanish.TaskDefaultApp=Usar RSPDF para PDF (confirmar en Windows)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -74,9 +77,6 @@ Source: "{#StageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversio
 Name: "{group}\RSPDF"; Filename: "{app}\rspdf.exe"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,RSPDF}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\RSPDF"; Filename: "{app}\rspdf.exe"; WorkingDir: "{app}"; Tasks: desktopicon
-
-[Run]
-Filename: "ms-settings:defaultapps"; Description: "{cm:TaskDefaultApp}"; Flags: shellexec nowait postinstall skipifsilent; Tasks: defaultapp
 
 [Registry]
 ; Per-user registration only. UserChoice is never written or changed.
@@ -95,3 +95,44 @@ Root: HKCU; Subkey: "Software\RSPDF\Capabilities"; ValueType: string; ValueName:
 Root: HKCU; Subkey: "Software\RSPDF\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\rspdf.exe,0"
 Root: HKCU; Subkey: "Software\RSPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "RSPDF.PDF"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "RSPDF"; ValueData: "Software\RSPDF\Capabilities"; Flags: uninsdeletevalue
+
+[Code]
+procedure InitializeWizard;
+var
+  ButtonWidth, RightEdge, Gap: Integer;
+begin
+  { Inno has already scaled the controls and measured the localized captions. }
+  ButtonWidth := WizardForm.NextButton.Width;
+  if WizardForm.BackButton.Width > ButtonWidth then
+    ButtonWidth := WizardForm.BackButton.Width;
+  if WizardForm.CancelButton.Width > ButtonWidth then
+    ButtonWidth := WizardForm.CancelButton.Width;
+  RightEdge := WizardForm.CancelButton.Left + WizardForm.CancelButton.Width;
+  Gap := ScaleX(8);
+  WizardForm.CancelButton.Width := ButtonWidth;
+  WizardForm.CancelButton.Left := RightEdge - ButtonWidth;
+  WizardForm.NextButton.Width := ButtonWidth;
+  WizardForm.NextButton.Left := WizardForm.CancelButton.Left - Gap - ButtonWidth;
+  WizardForm.BackButton.Width := ButtonWidth;
+  WizardForm.BackButton.Left := WizardForm.NextButton.Left - Gap - ButtonWidth;
+  if WizardForm.TasksList.MinItemHeight < ScaleY(22) then
+    WizardForm.TasksList.MinItemHeight := ScaleY(22);
+  WizardForm.TasksList.Offset := WizardForm.TasksList.Offset + ScaleX(8);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Version: TWindowsVersion;
+  ResultCode: Integer;
+begin
+  if (CurStep <> ssDone) or WizardSilent or
+     not WizardIsTaskSelected('defaultapp') then
+    Exit;
+  GetWindowsVersionEx(Version);
+  if Version.Build >= 22000 then
+    if ShellExec('open', 'ms-settings:defaultapps?registeredAppUser=RSPDF',
+       '', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      Exit;
+  ShellExec('open', 'ms-settings:defaultapps', '', '', SW_SHOWNORMAL,
+    ewNoWait, ResultCode);
+end;

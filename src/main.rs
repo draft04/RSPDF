@@ -81,6 +81,7 @@ mod theme;
 mod toolbar;
 mod tools;
 mod updater_ui;
+mod view_preferences;
 use design::metrics;
 use tabs::{DocId, Tabs, Ticket, View};
 use theme::{Effective, Preference};
@@ -303,7 +304,9 @@ struct Reader {
     cancel: Option<Cancellation>,
     controls: Vec<(H, i32)>,
     rail_focus: bool,
-    rail_collapsed: bool,
+    view_preferences: view_preferences::ViewPreferences,
+    last_maximized: bool,
+    rail_resize: Option<i32>,
     wheel_edge: i16,
     menu_brush: H,
     preference: Preference,
@@ -889,17 +892,11 @@ pub(crate) fn parse_page_range(text: &str, count: u32) -> Option<Vec<u32>> {
 }
 
 fn sync_searchbar(window: H, r: [i32; 4], dpi: i32) {
-    let (visible, controls, rail, bar) = APP.with_borrow_mut(|a| {
+    let (visible, controls, canvas) = APP.with_borrow_mut(|a| {
         let visible = a.search_open && a.command_available(searchbar::CMD_FIND);
         a.search_visible = visible;
-        (
-            visible,
-            a.search_controls,
-            a.native && a.frame.is_some() && !a.rail_collapsed,
-            a.bar_visible(),
-        )
+        (visible, a.search_controls, a.layout(r, dpi).canvas)
     });
-    let canvas = chrome::Layout::with_bar(r, dpi, rail, bar).canvas;
     searchbar::layout(&controls, canvas, dpi, visible);
     let _ = window;
 }
@@ -983,7 +980,7 @@ fn sync_annotation_bar(window: H, r: [i32; 4], dpi: i32) {
             CheckMenuItem(
                 menu,
                 33,
-                if APP.with_borrow(|a| a.rail_collapsed) {
+                if APP.with_borrow(|a| a.view_preferences.rail_collapsed) {
                     0
                 } else {
                     8
@@ -1014,11 +1011,18 @@ fn sync_annotation_bar(window: H, r: [i32; 4], dpi: i32) {
 }
 
 fn sync_workspaces(window: H, width: i32, dpi: i32) {
-    let (visible, start, enabled) = APP.with_borrow(|reader| {
-        let start = toolbar::end(&reader.controls, width, dpi) + dip(dpi, 108);
+    let gap = dip(dpi, metrics::WORKSPACE_GAP);
+    let (visible, start, button_width, enabled) = APP.with_borrow(|reader| {
+        let start = toolbar::end(&reader.controls, width, dpi)
+            + dip(
+                dpi,
+                metrics::TOOLBAR_STATUS_WIDTH + 2 * metrics::TOOLBAR_STATUS_GAP,
+            );
+        let button_width = ((width - start - 3 * gap) / 3).min(dip(dpi, metrics::WORKSPACE_MAX));
         (
-            !reader.showing_home() && start + dip(dpi, 268) <= width,
+            !reader.showing_home() && button_width >= dip(dpi, metrics::WORKSPACE_MIN),
             start,
+            button_width,
             [51, 52, 53].map(|id| reader.command_available(id)),
         )
     });
@@ -1038,10 +1042,10 @@ fn sync_workspaces(window: H, width: i32, dpi: i32) {
             if visible {
                 MoveWindow(
                     child,
-                    start + dip(dpi, 88 * index as i32),
-                    dip(dpi, 4),
-                    dip(dpi, 84),
-                    dip(dpi, 32),
+                    start + (button_width + gap) * index as i32,
+                    dip(dpi, metrics::CONTROL_INSET),
+                    button_width,
+                    dip(dpi, metrics::CONTROL_HEIGHT),
                     1,
                 );
                 ShowWindow(child, 5);
@@ -1480,7 +1484,7 @@ impl Reader {
 
     fn viewport(&self, r: [i32; 4], dpi: i32) -> [i32; 3] {
         // The PDFium rail appears together with the first frame.
-        let layout = chrome::Layout::with_bar(r, dpi, !self.rail_collapsed, self.bar_visible());
+        let layout = chrome::Layout::with_bar(r, dpi, self.rail_width(), self.bar_visible());
         let gap = 2 * layout.dip(metrics::PAGE_PADDING);
         let [x0, y0, x1, y1] = layout.canvas;
         [
@@ -2384,9 +2388,21 @@ impl Reader {
         chrome::Layout::with_bar(
             r,
             dpi,
-            self.native && self.frame.is_some() && !self.rail_collapsed,
+            if self.native && self.frame.is_some() {
+                self.rail_width()
+            } else {
+                0
+            },
             self.bar_visible(),
         )
+    }
+
+    fn rail_width(&self) -> i32 {
+        if self.view_preferences.rail_collapsed {
+            0
+        } else {
+            self.view_preferences.rail_width
+        }
     }
 
     fn bar_states(&self) -> annotationbar::States {
@@ -5082,6 +5098,7 @@ impl Reader {
     fn open_document(&mut self, path: PathBuf, restore: Option<(u32, i32)>) {
         self.cancel_pending_checks();
         let path = std::path::absolute(&path).unwrap_or(path);
+        let old_count = self.tabs.items.len();
         let id = self.tabs.find_or_insert(path);
         self.tabs_dirty = true;
         if restore.is_some() {
@@ -5093,6 +5110,9 @@ impl Reader {
         if !was_active {
             self.record_progress();
             self.tabs.activate(id, &mut self.view);
+            if self.tabs.items.len() != old_count {
+                self.view.zoom = self.view_preferences.zoom;
+            }
             self.reset_renderer();
         }
         if let Some((page, zoom)) = restore {
@@ -6863,6 +6883,7 @@ impl Reader {
             7 => -1,
             _ => return,
         };
+        self.view_preferences.zoom = zoom;
         if zoom == self.view.zoom {
             return;
         }
@@ -6934,7 +6955,7 @@ impl Reader {
             self.workspace_mode = WorkspaceMode::Edit;
         }
         if id == 33 {
-            self.rail_collapsed = !self.rail_collapsed;
+            self.view_preferences.rail_collapsed = !self.view_preferences.rail_collapsed;
             return;
         }
         if id == 20 {
@@ -7466,8 +7487,9 @@ impl Reader {
         }
         toolbar::separators(dc, &self.controls, r[2], dpi, colors.border);
         if let Some(frame) = &self.frame {
-            let start = toolbar::end(&self.controls, r[2], dpi) + layout.dip(8);
-            let end = start + layout.dip(92);
+            let start =
+                toolbar::end(&self.controls, r[2], dpi) + layout.dip(metrics::TOOLBAR_STATUS_GAP);
+            let end = start + layout.dip(metrics::TOOLBAR_STATUS_WIDTH);
             if end <= r[2] {
                 let zoom = (self
                     .page_size(
@@ -8784,12 +8806,68 @@ fn launch_update_before_close(english: bool) -> bool {
 }
 
 unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
+    if id == 5 && matches!(w, 0 | 2) {
+        APP.with_borrow_mut(|a| a.last_maximized = w == 2);
+    }
     if id == 0x113 && updater_ui::timer(w) {
         return 0;
     }
 
     if id == 0x111 && searchbar::edit_notifications_suppressed() {
         return 0;
+    }
+    if matches!(id, 0x200..=0x202) {
+        let (x, y) = mouse_point(l);
+        let mut client = [0; 4];
+        // SAFETY: this callback owns a live HWND and a writable RECT.
+        unsafe { GetClientRect(h, &mut client) };
+        let dpi = dpi_of(h);
+        let (divider, edge) = APP.with_borrow(|a| {
+            let layout = a.layout(client, dpi);
+            let [edge, top, _, bottom] = layout.canvas;
+            (
+                !a.showing_home()
+                    && layout.shows_thumbnails()
+                    && (x - edge).abs() <= dip(dpi, 4)
+                    && (top..bottom).contains(&y),
+                edge,
+            )
+        });
+        if id == 0x201 && divider {
+            APP.with_borrow_mut(|a| a.rail_resize = Some(x - edge));
+            // SAFETY: capture belongs to this live reader until release or cancellation.
+            unsafe { SetCapture(h) };
+            return 0;
+        }
+        if id == 0x202
+            && let Some(offset) = APP.with_borrow_mut(|a| a.rail_resize.take())
+        {
+            let width = ((x - offset).min(client[2] / 3) * 96 / dpi)
+                .clamp(view_preferences::RAIL_MIN, view_preferences::RAIL_MAX);
+            // SAFETY: release capture held by this reader.
+            unsafe { ReleaseCapture() };
+            APP.with_borrow_mut(|a| {
+                a.view_preferences.rail_width = width;
+                a.refresh_raster(client, dpi);
+            });
+            sync_searchbar(h, client, dpi);
+            // SAFETY: repaint the resized canvas and rail.
+            unsafe { InvalidateRect(h, null(), 0) };
+            return 0;
+        }
+        if id == 0x200 && ((divider && w & 1 == 0) || APP.with_borrow(|a| a.rail_resize.is_some()))
+        {
+            // SAFETY: IDC_SIZEWE is a shared system cursor.
+            unsafe { SetCursor(LoadCursorW(0, 32644 as *const u16)) };
+            return 0;
+        }
+    }
+    if matches!(id, 0x0215 | 0x001f) {
+        let resizing = APP.with_borrow_mut(|a| a.rail_resize.take().is_some());
+        if resizing && id == 0x001f {
+            // SAFETY: cancel the reader's active splitter capture.
+            unsafe { ReleaseCapture() };
+        }
     }
     if id == 0x02E0 {
         // WM_DPICHANGED: resize the main window and re-run dependent layouts.
@@ -9053,6 +9131,11 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
                 chrome::release_fonts();
                 tabbar::destroy();
                 APP.with_borrow_mut(|a| {
+                    if let Some(window) =
+                        view_preferences::WindowState::capture(h, a.last_maximized)
+                    {
+                        a.view_preferences.window = Some(window);
+                    }
                     a.paint_buffer = None;
                     a.record_progress();
                     a.flush_final_progress();
@@ -13604,6 +13687,13 @@ fn run() -> Result<i32, String> {
         .as_deref()
         .map(Preference::read)
         .unwrap_or_default();
+    let view_path = preferences_path
+        .as_ref()
+        .map(|path| path.with_file_name("view.json"));
+    let view_preferences = view_path
+        .as_deref()
+        .map(view_preferences::ViewPreferences::read)
+        .unwrap_or_default();
     let language = if force_english {
         language::Preference::English
     } else {
@@ -13648,6 +13738,7 @@ fn run() -> Result<i32, String> {
         a.language = language;
         a.preference = preference;
         a.preferences_path = preferences_path;
+        a.view_preferences = view_preferences;
         a.history = history;
         a.native = native;
         a.annotation_bar = true;
@@ -13873,7 +13964,11 @@ fn run() -> Result<i32, String> {
         mark("class_registered");
         let (menu, theme_menu) =
             chrome::menu(en, language).map_err(|error| format!("CreateMenu: {error}"))?;
-        let bounds = fit_window(0, 0x02cf0000, 16, 1024, 820, None);
+        let initial_dpi = dpi_of(0);
+        let bounds = view_preferences
+            .window
+            .and_then(|window| window.bounds(initial_dpi))
+            .unwrap_or_else(|| fit_window(0, 0x02cf0000, 16, 1024, 820, None));
         let h = CreateWindowExW(
             16,
             name.as_ptr(),
@@ -13892,6 +13987,14 @@ fn run() -> Result<i32, String> {
             let error = win32_error("CreateWindowExW");
             DestroyMenu(menu);
             return Err(error);
+        }
+        let window_dpi = dpi_of(h);
+        if window_dpi != initial_dpi
+            && let Some([x, y, w, hgt]) = view_preferences
+                .window
+                .and_then(|window| window.bounds(window_dpi))
+        {
+            SetWindowPos(h, 0, x, y, w, hgt, 0x0014);
         }
         mark("window_created");
         set_app_icons(h);
@@ -13963,9 +14066,6 @@ fn run() -> Result<i32, String> {
             a.results = Some(replies);
             a.io_jobs = Some(io_jobs);
             a.io_events = Some(io_events);
-            for p in files {
-                a.open(p);
-            }
         });
         let mut rect = [0; 4];
         GetClientRect(h, &mut rect);
@@ -13980,16 +14080,30 @@ fn run() -> Result<i32, String> {
         apply_theme(h, true);
         let initial_title = APP.with_borrow(Reader::title);
         SetWindowTextW(h, wide(&initial_title).as_ptr());
-        ShowWindow(h, 1);
+        let maximize = view_preferences
+            .window
+            .is_none_or(|window| window.maximized);
+        let show = if maximize { 3 } else { 1 };
+        ShowWindow(h, show);
         // The first ShowWindow can honor inherited STARTUPINFO rather than its argument.
-        if IsWindowVisible(h) == 0 {
-            ShowWindow(h, 5);
+        if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || (IsZoomed(h) != 0) != maximize {
+            ShowWindow(h, show);
         }
         if IsWindowVisible(h) == 0 {
             DestroyWindow(h);
             return Err("Win32 created the main window but it remained hidden".into());
         }
         mark("window_visible");
+        APP.with_borrow_mut(|a| {
+            for p in files {
+                a.open(p);
+            }
+        });
+        GetClientRect(h, &mut rect);
+        let dpi = dpi_of(h);
+        sync_home(h, rect, dpi);
+        sync_tabbar(h, rect[2], dpi);
+        SetWindowTextW(h, wide(&APP.with_borrow(Reader::title)).as_ptr());
         UpdateWindow(h);
 
         updater_ui::start(h);
@@ -13999,6 +14113,13 @@ fn run() -> Result<i32, String> {
                 -1 => break Err(win32_error("GetMessageW")),
                 0 => break Ok(msg.w as i32),
                 _ => {}
+            }
+            if msg.id == 0x100
+                && msg.w == 27
+                && APP.with_borrow_mut(|a| a.rail_resize.take().is_some())
+            {
+                ReleaseCapture();
+                continue;
             }
             if msg.id == 0x100
                 && msg.w == 13
@@ -14255,6 +14376,12 @@ fn run() -> Result<i32, String> {
             a.results = None;
             a.io_jobs = None;
         });
+        // The window and its message loop have closed, so atomic disk I/O cannot stall interaction.
+        if let Some(path) = view_path
+            && let Err(error) = APP.with_borrow(|a| a.view_preferences).write(&path)
+        {
+            eprintln!("RSPDF: Could not save view preferences: {error}");
+        }
         // A synchronous native call can outlive cancellation. Avoid blocking the UI on exit.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         while !worker.is_finished() && std::time::Instant::now() < deadline {
@@ -14536,7 +14663,24 @@ fn restores_recent_page_and_zoom_within_document_range() {
     assert_eq!((reader.view.page, reader.view.count), (2, Some(3)));
     assert_eq!(reader.view.zoom, 150);
     assert!(reader.view.error.is_none());
+    assert!(matches!(
+        queued.try_recv(),
+        Ok(Request::DocumentState { id, .. }) if id == ticket
+    ));
     assert!(queued.try_recv().is_err());
+}
+
+#[test]
+fn new_tabs_use_preferred_zoom_without_overwriting_recent_zoom() {
+    let mut reader = Reader::default();
+    reader.view_preferences.zoom = -1;
+    reader.open_document("recent.pdf".into(), Some((2, 175)));
+    assert_eq!(reader.view.zoom, 175);
+    assert_eq!(reader.view_preferences.zoom, -1);
+    reader.open("new.pdf".into());
+    assert_eq!(reader.view.zoom, -1);
+    reader.open("recent.pdf".into());
+    assert_eq!(reader.view.zoom, 175);
 }
 
 #[test]

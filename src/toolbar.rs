@@ -1,6 +1,6 @@
 use crate::{
-    chrome::{fill, label},
-    design::{Palette, metrics},
+    chrome::{fill, label, label_role},
+    design::{Palette, TextRole, metrics},
     wide,
     win::*,
 };
@@ -558,7 +558,7 @@ pub fn draw(item: &DrawItem, english: bool, dpi: i32, colors: Palette) -> bool {
     fill(item.dc, rect, background);
     let px = move |value| metrics::pixels(value, dpi);
     let index = item.control as usize - 1;
-    let icon_size = px(20);
+    let icon_size = px(metrics::CONTROL_ICON);
     let with_label = index == 0 && rect[2] - rect[0] >= px(88);
     icon(
         item.dc,
@@ -573,12 +573,14 @@ pub fn draw(item: &DrawItem, english: bool, dpi: i32, colors: Palette) -> bool {
         [foreground, background],
     );
     if with_label {
-        label(
+        label_role(
             item.dc,
             [rect[0] + px(30), rect[1], rect[2] - px(4), rect[3]],
             LABELS[usize::from(english)][index],
             foreground,
             0x24 | 0x8000,
+            TextRole::Caption,
+            dpi,
         );
     }
     draw_focus(item);
@@ -614,7 +616,11 @@ pub(crate) fn draw_tab_part(item: &DrawItem, part: TabPart<'_>, selected: bool, 
         (Face::Normal, false) => colors.panel,
         _ => background,
     };
-    let [icon_x, icon_y] = [(left + right - px(20)) / 2, (top + bottom - px(20)) / 2];
+    let icon_size = px(metrics::CONTROL_ICON);
+    let [icon_x, icon_y] = [
+        (left + right - icon_size) / 2,
+        (top + bottom - icon_size) / 2,
+    ];
     fill(item.dc, item.rect, background);
     if selected {
         fill(
@@ -634,12 +640,14 @@ pub(crate) fn draw_tab_part(item: &DrawItem, part: TabPart<'_>, selected: bool, 
             }
 
             let text_right = right - px(if dirty { 14 } else { 4 });
-            label(
+            label_role(
                 item.dc,
                 [left + px(29), top, text_right, bottom],
                 name,
                 foreground,
                 0x8824,
+                TextRole::Caption,
+                dpi,
             );
             if dirty {
                 fill(

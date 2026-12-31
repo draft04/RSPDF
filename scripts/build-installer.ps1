@@ -31,22 +31,21 @@ if (Test-Path -LiteralPath $stage) {
 }
 & (Join-Path $PSScriptRoot 'stage-distribution.ps1') -Stage $stage
 
+# Inno's large image slot keeps a 164:314 aspect ratio. Embed the original square logo
+# in a transparent canvas of that ratio for Welcome and Completed.
 Add-Type -AssemblyName System.Drawing
-$bitmap = New-Object System.Drawing.Bitmap 100, 58
-$graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+$wizardBrand = Join-Path $output 'wizard-brand.png'
+$icon = [Drawing.Image]::FromFile((Join-Path $root 'assets/branding/icon.png'))
+$canvas = [Drawing.Bitmap]::new(492, 942, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$graphics = [Drawing.Graphics]::FromImage($canvas)
 try {
-    $graphics.Clear([System.Drawing.Color]::White)
-    $icon = [System.Drawing.Image]::FromFile((Join-Path $root 'assets/branding/icon.png'))
-    try {
-        $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $graphics.DrawImage($icon, 26, 5, 48, 48)
-    } finally {
-        $icon.Dispose()
-    }
-    $bitmap.Save((Join-Path $output 'wizard-small.bmp'), [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.DrawImage($icon, 66, 291, 360, 360)
+    $canvas.Save($wizardBrand, [Drawing.Imaging.ImageFormat]::Png)
 } finally {
     $graphics.Dispose()
-    $bitmap.Dispose()
+    $canvas.Dispose()
+    $icon.Dispose()
 }
 
 $iscc = Join-Path $root '.tools/inno-setup/ISCC.exe'
@@ -55,7 +54,7 @@ if (!(Test-Path -LiteralPath $iscc -PathType Leaf)) {
     if (-not $command) { throw 'Inno Setup 7 compiler (ISCC.exe) was not found.' }
     $iscc = $command.Source
 }
-& $iscc "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DStageDir=$stage" "/DWizardSmallImage=$(Join-Path $output 'wizard-small.bmp')" (Join-Path $root 'distribution/windows/rspdf.iss')
+& $iscc "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DStageDir=$stage" "/DWizardBrandImage=$wizardBrand" (Join-Path $root 'distribution/windows/rspdf.iss')
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup failed with exit code $LASTEXITCODE."
 }

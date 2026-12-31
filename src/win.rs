@@ -103,6 +103,9 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     pub fn RegisterClassW(c: *const Class) -> u16;
+    pub fn SetCursor(cursor: H) -> H;
+    pub fn IsIconic(window: H) -> i32;
+    pub fn IsZoomed(window: H) -> i32;
     pub fn LoadCursorW(inst: H, id: *const u16) -> H;
     pub fn CreateWindowExW(
         ex: u32,
@@ -763,6 +766,39 @@ unsafe extern "system" {
     pub fn MonitorFromWindow(window: H, flags: u32) -> H;
     pub fn GetMonitorInfoW(monitor: H, info: *mut MonitorInfo) -> i32;
     pub fn SetWindowPos(window: H, after: H, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    fn GetWindow(window: H, command: u32) -> H;
+}
+
+/// Adopt a system-suggested outer rectangle and scale the owned control bounds once.
+pub fn resize_tool_for_dpi(window: H, [left, top, right, bottom]: [i32; 4], old: i32, next: i32) {
+    let scale =
+        |value: i32| (f64::from(value) * f64::from(next) / f64::from(old.max(1))).round() as i32;
+    // SAFETY: tool handlers call this with their live HWND. Only its direct children are moved.
+    unsafe {
+        SetWindowPos(window, 0, left, top, right - left, bottom - top, 0x14);
+        if old != next {
+            let mut child = GetWindow(window, 5);
+            while child != 0 {
+                let mut rect = [0; 4];
+                if GetWindowRect(child, &mut rect) != 0 {
+                    let mut origin = [rect[0], rect[1]];
+                    if ScreenToClient(window, &mut origin) != 0 {
+                        SetWindowPos(
+                            child,
+                            0,
+                            scale(origin[0]),
+                            scale(origin[1]),
+                            scale(rect[2] - rect[0]),
+                            scale(rect[3] - rect[1]),
+                            0x14,
+                        );
+                    }
+                }
+                child = GetWindow(child, 2);
+            }
+        }
+        InvalidateRect(window, std::ptr::null(), 0);
+    }
 }
 
 /// DPI of a live window, or the system DPI when no window is available.
@@ -780,7 +816,7 @@ pub fn dpi_of(window: H) -> i32 {
 
 /// Converts a logical (96 DPI) size to physical pixels.
 pub fn dip(dpi: i32, value: i32) -> i32 {
-    (value * dpi.max(96) + 48) / 96
+    crate::design::metrics::pixels(value, dpi.max(crate::design::metrics::BASE_DPI))
 }
 
 /// Outer window size for a desired client size in logical units, including the frame.
