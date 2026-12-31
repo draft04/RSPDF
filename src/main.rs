@@ -197,6 +197,13 @@ struct AnnotationDrag {
     resize: (bool, bool),
 }
 
+struct AnnotationPresentation {
+    edit: Ticket,
+    raster: Option<Ticket>,
+    drag: AnnotationDrag,
+    layers: Option<DragLayers>,
+}
+
 #[derive(Clone, Debug)]
 enum FormClick {
     None,
@@ -369,6 +376,7 @@ struct Reader {
     annotations_owner: Option<(DocId, u64)>,
     selected_annotation: Option<(u32, u32)>,
     annotation_drag: Option<AnnotationDrag>,
+    annotation_presentation: Option<AnnotationPresentation>,
     comments_hwnd: Option<H>,
     comments_type_filter: Option<AnnotationKind>,
     comments_page_filter: Option<u32>,
@@ -1944,6 +1952,7 @@ impl Reader {
         if self.workspace_mode != WorkspaceMode::Annotate
             || self.annotation_tool.is_some()
             || self.pending_edit.is_some()
+            || self.annotation_presentation.is_some()
             || self.pending_list.is_some()
             || self.annotations_owner != self.tabs.active.map(|doc| (doc, self.generation))
         {
@@ -2052,18 +2061,31 @@ impl Reader {
     }
 
     fn finish_annotation_drag(&mut self) {
-        if let Some(drag) = self.annotation_drag.take()
-            && drag.bounds != drag.item.rect
-            && drag.bounds.is_valid()
-        {
-            self.update_annotation(
-                drag.item.page,
-                drag.item.index,
-                None,
-                None,
-                None,
-                Some(drag.bounds),
-            );
+        let Some(drag) = self.annotation_drag.take() else {
+            return;
+        };
+        if self.pending_edit.is_some() || drag.bounds == drag.item.rect || !drag.bounds.is_valid() {
+            return;
+        }
+        self.update_annotation(
+            drag.item.page,
+            drag.item.index,
+            None,
+            None,
+            None,
+            Some(drag.bounds),
+        );
+        if let Some((edit, PendingEdit::UpdateAnnotation)) = self.pending_edit.as_ref() {
+            let layers = self
+                .drag_layers
+                .take()
+                .filter(|layers| self.annotation_layer_key(&drag.item) == Some(layers.key));
+            self.annotation_presentation = Some(AnnotationPresentation {
+                edit: *edit,
+                raster: None,
+                drag,
+                layers,
+            });
         }
     }
 
@@ -2649,12 +2671,111 @@ impl Reader {
         }
     }
 
+    fn annotation_visual(&self) -> Option<(&AnnotationDrag, Option<&DragLayers>)> {
+        if let Some(drag) = &self.annotation_drag {
+            let layers = self
+                .drag_layers
+                .as_ref()
+                .filter(|layers| self.annotation_layer_key(&drag.item) == Some(layers.key));
+            return Some((drag, layers));
+        }
+        let presentation = self.annotation_presentation.as_ref()?;
+        (Some(presentation.edit.document) == self.tabs.active
+            && presentation.edit.generation == self.generation
+            && presentation.drag.item.page == self.view.page)
+            .then_some((&presentation.drag, presentation.layers.as_ref()))
+    }
+
+    fn paint_annotation_drag(
+        &self,
+        dc: H,
+        [x, y, w, h]: [i32; 4],
+        dpi: i32,
+        drag: &AnnotationDrag,
+        layers: Option<&DragLayers>,
+    ) {
+        let page = [x, y, w, h];
+        let rect = objects::rect_screen(page, drag.bounds);
+        if drag.bounds != drag.item.rect
+            && let Some(layers) = layers
+        {
+            let key = layers.key;
+            let [l, t, r, b] = ObjectLayers::crop(drag.item.rect, key.size);
+            let [rw, rh] = key.size;
+            let source = [
+                x + (f64::from(l) * f64::from(w) / f64::from(rw)).round() as i32,
+                y + (f64::from(t) * f64::from(h) / f64::from(rh)).round() as i32,
+                x + (f64::from(r) * f64::from(w) / f64::from(rw)).round() as i32,
+                y + (f64::from(b) * f64::from(h) / f64::from(rh)).round() as i32,
+            ];
+            let old = objects::rect_screen(page, drag.item.rect);
+            let remap = |coord: i32, axis: usize| {
+                let scale = f64::from(rect[axis + 2] - rect[axis])
+                    / f64::from((old[axis + 2] - old[axis]).max(1));
+                rect[axis] + (f64::from(coord - old[axis]) * scale).round() as i32
+            };
+            let target = [
+                remap(source[0], 0),
+                remap(source[1], 1),
+                remap(source[2], 0),
+                remap(source[3], 1),
+            ];
+            layers.background.paint(dc, source, 255, false);
+            // SAFETY: the saved paint DC clips the moved layer to the visible page.
+            unsafe {
+                let saved = SaveDC(dc);
+                if saved != 0 {
+                    IntersectClipRect(dc, x, y, x + w, y + h);
+                    layers.foreground.paint(dc, target, 255, true);
+                    RestoreDC(dc, saved);
+                }
+            }
+        }
+        if self.workspace_mode == WorkspaceMode::Annotate {
+            self.paint_annotation_selection(dc, rect, drag.item.kind, dpi);
+        }
+    }
+
+    fn paint_annotation_selection(&self, dc: H, rect: [i32; 4], kind: AnnotationKind, dpi: i32) {
+        let [l, t, r, b] = rect;
+        let marker = self.colors.selection_marker;
+        for edge in [
+            [l, t, r, t + 1],
+            [l, b - 1, r, b],
+            [l, t, l + 1, b],
+            [r - 1, t, r, b],
+        ] {
+            chrome::fill(dc, edge, marker);
+        }
+        if matches!(kind, AnnotationKind::Rectangle | AnnotationKind::Circle) {
+            let half = dip(dpi, 3).max(2);
+            for (cx, cy) in [(r, b), (r, (t + b) / 2), ((l + r) / 2, b)] {
+                chrome::fill(dc, [cx - half, cy - half, cx + half, cy + half], marker);
+            }
+        }
+    }
+
+    fn annotation_drag_damage(&self, client: [i32; 4], dpi: i32) -> Option<[i32; 4]> {
+        let drag = self.annotation_drag.as_ref()?;
+        let page @ [x, y, w, h] = self.page_rect(client, dpi)?;
+        let old = objects::rect_screen(page, drag.item.rect);
+        let target = objects::rect_screen(page, drag.bounds);
+        let [l, t, r, b] = self.layout(client, dpi).canvas;
+        let margin = dip(dpi, 6).max(4);
+        Some([
+            (old[0].min(target[0]) - margin).max(x).max(l),
+            (old[1].min(target[1]) - margin).max(y).max(t),
+            (old[2].max(target[2]) + margin).min(x + w).min(r),
+            (old[3].max(target[3]) + margin).min(y + h).min(b),
+        ])
+    }
+
     fn paint_drag_damage(&self, dc: H, client: [i32; 4], dirty: [i32; 4], dpi: i32) -> bool {
-        let (Some(drag), Some(frame), Some(page)) = (
-            self.object_drag.as_ref(),
-            self.frame.as_ref(),
-            self.page_rect(client, dpi),
-        ) else {
+        let annotation = self.annotation_visual();
+        if self.object_drag.is_none() && annotation.is_none() {
+            return false;
+        }
+        let (Some(frame), Some(page)) = (self.frame.as_ref(), self.page_rect(client, dpi)) else {
             return false;
         };
         let [x, y, w, h] = page;
@@ -2679,12 +2800,16 @@ impl Reader {
             page,
             self.colors,
         );
-        self.paint_object_drag(
-            dc,
-            page,
-            drag,
-            self.object_preview().unwrap_or(drag.object.bounds),
-        );
+        if let Some((drag, layers)) = annotation {
+            self.paint_annotation_drag(dc, page, dpi, drag, layers);
+        } else if let Some(drag) = &self.object_drag {
+            self.paint_object_drag(
+                dc,
+                page,
+                drag,
+                self.object_preview().unwrap_or(drag.object.bounds),
+            );
+        }
         if self.search_open {
             searchbar::paint(
                 dc,
@@ -5106,6 +5231,7 @@ impl Reader {
     }
 
     fn reset_renderer(&mut self) {
+        self.annotation_presentation = None;
         self.password_prompt = None;
         self.password_open = false;
         let notice = self.home_notice.take();
@@ -5169,6 +5295,13 @@ impl Reader {
     fn load(&mut self, page: u32) {
         if self.pending && self.requested_page == page {
             return;
+        }
+        if self
+            .annotation_presentation
+            .as_ref()
+            .is_some_and(|presentation| presentation.drag.item.page != page)
+        {
+            self.annotation_presentation = None;
         }
         self.wheel_edge = 0;
         self.obsolete();
@@ -5429,6 +5562,15 @@ impl Reader {
                 cancel: cancel.clone(),
             })
             .is_ok();
+        if let Some(presentation) = self.annotation_presentation.as_mut()
+            && presentation.raster.is_some()
+            && presentation.drag.item.page == page
+        {
+            presentation.raster = self.pending.then_some(id);
+            if !self.pending {
+                self.annotation_presentation = None;
+            }
+        }
         self.requested_page = page;
         self.raster_viewport = viewport;
         self.cancel = Some(cancel);
@@ -5526,6 +5668,16 @@ impl Reader {
                     let refining = std::mem::take(&mut self.refining_raster);
                     if self.home_notice.as_deref() == Some(opening_label(self.english)) {
                         self.home_notice = None;
+                    }
+                    if self
+                        .annotation_presentation
+                        .as_ref()
+                        .is_some_and(|presentation| {
+                            presentation.raster == Some(id) || presentation.drag.item.page != page
+                        })
+                        && (result.is_ok() || self.frame.is_none() || self.requested_page != page)
+                    {
+                        self.annotation_presentation = None;
                     }
                     match result {
                         Ok(frame) => {
@@ -6048,6 +6200,11 @@ impl Reader {
                         && (if key.index & ObjectLayers::ANNOTATION_INDEX != 0 {
                             self.annotation_drag
                                 .as_ref()
+                                .or_else(|| {
+                                    self.annotation_presentation
+                                        .as_ref()
+                                        .map(|presentation| &presentation.drag)
+                                })
                                 .and_then(|drag| self.annotation_layer_key(&drag.item))
                         } else {
                             self.selected_object
@@ -6070,11 +6227,18 @@ impl Reader {
                             ),
                         )
                     {
-                        self.drag_layers = Some(DragLayers {
+                        let layers = DragLayers {
                             key,
                             background,
                             foreground,
-                        });
+                        };
+                        if key.index & ObjectLayers::ANNOTATION_INDEX != 0
+                            && let Some(presentation) = self.annotation_presentation.as_mut()
+                        {
+                            presentation.layers = Some(layers);
+                        } else {
+                            self.drag_layers = Some(layers);
+                        }
                         if key.index & ObjectLayers::ANNOTATION_INDEX != 0 {
                             // SAFETY: window is live on its owning thread.
                             unsafe {
@@ -6172,6 +6336,26 @@ impl Reader {
                     }
                     self.tab_states.insert(id.document, state);
                     self.tabs_dirty = true;
+                    let presenting_annotation =
+                        self.annotation_presentation
+                            .as_ref()
+                            .is_some_and(|presentation| {
+                                presentation.edit == id
+                                    && self.tabs.active == Some(id.document)
+                                    && self.generation == id.generation
+                                    && self.requested_page == presentation.drag.item.page
+                            });
+                    if presenting_annotation {
+                        if result.is_ok() {
+                            // Retire any pre-edit request before assigning the presentation's raster ticket.
+                            self.pending = false;
+                            if let Some(presentation) = self.annotation_presentation.as_mut() {
+                                presentation.raster = Some(id);
+                            }
+                        } else {
+                            self.annotation_presentation = None;
+                        }
+                    }
                     let changed = result.is_ok() && !matches!(kind, PendingEdit::Save(_));
                     if changed {
                         self.invalidate_document_previews();
@@ -7422,78 +7606,19 @@ impl Reader {
                                 colors.selection_marker,
                             );
                         }
-                        if self.workspace_mode == WorkspaceMode::Annotate
+                        let page = [x, y, w, h];
+                        if let Some((drag, layers)) = self.annotation_visual() {
+                            self.paint_annotation_drag(dc, page, dpi, drag, layers);
+                        } else if self.workspace_mode == WorkspaceMode::Annotate
                             && self.annotation_tool.is_none()
                             && let Some(item) = self.selected_page_annotation()
                         {
-                            let page = [x, y, w, h];
-                            let bounds = self
-                                .annotation_drag
-                                .as_ref()
-                                .map_or(item.rect, |drag| drag.bounds);
-                            let rect = objects::rect_screen(page, bounds);
-                            if bounds != item.rect
-                                && let Some(key) = self.annotation_layer_key(&item)
-                                && let Some(layers) =
-                                    self.drag_layers.as_ref().filter(|layers| layers.key == key)
-                            {
-                                let [l, t, r, b] = ObjectLayers::crop(item.rect, key.size);
-                                let [rw, rh] = key.size;
-                                let source = [
-                                    x + (f64::from(l) * f64::from(w) / f64::from(rw)).round()
-                                        as i32,
-                                    y + (f64::from(t) * f64::from(h) / f64::from(rh)).round()
-                                        as i32,
-                                    x + (f64::from(r) * f64::from(w) / f64::from(rw)).round()
-                                        as i32,
-                                    y + (f64::from(b) * f64::from(h) / f64::from(rh)).round()
-                                        as i32,
-                                ];
-                                let old = objects::rect_screen(page, item.rect);
-                                let remap = |coord: i32, axis: usize| {
-                                    let scale = f64::from(rect[axis + 2] - rect[axis])
-                                        / f64::from((old[axis + 2] - old[axis]).max(1));
-                                    rect[axis]
-                                        + (f64::from(coord - old[axis]) * scale).round() as i32
-                                };
-                                let target = [
-                                    remap(source[0], 0),
-                                    remap(source[1], 1),
-                                    remap(source[2], 0),
-                                    remap(source[3], 1),
-                                ];
-                                layers.background.paint(dc, source, 255, false);
-                                // SAFETY: the saved paint DC clips the moved layer to the visible page.
-                                let saved = SaveDC(dc);
-                                if saved != 0 {
-                                    IntersectClipRect(dc, x, y, x + w, y + h);
-                                    layers.foreground.paint(dc, target, 255, true);
-                                    RestoreDC(dc, saved);
-                                }
-                            }
-                            let [l, t, r, b] = rect;
-                            let marker = colors.selection_marker;
-                            for edge in [
-                                [l, t, r, t + 1],
-                                [l, b - 1, r, b],
-                                [l, t, l + 1, b],
-                                [r - 1, t, r, b],
-                            ] {
-                                chrome::fill(dc, edge, marker);
-                            }
-                            if matches!(
+                            self.paint_annotation_selection(
+                                dc,
+                                objects::rect_screen(page, item.rect),
                                 item.kind,
-                                AnnotationKind::Rectangle | AnnotationKind::Circle
-                            ) {
-                                let half = dip(dpi, 3).max(2);
-                                for (cx, cy) in [(r, b), (r, (t + b) / 2), ((l + r) / 2, b)] {
-                                    chrome::fill(
-                                        dc,
-                                        [cx - half, cy - half, cx + half, cy + half],
-                                        marker,
-                                    );
-                                }
-                            }
+                                dpi,
+                            );
                         }
                         if self.edit_select_active() {
                             let preview = self.object_preview();
@@ -9122,6 +9247,27 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
                     })
                     .is_some();
                 if dragging_object {
+                    return 0;
+                }
+                let dragging_annotation = APP
+                    .with_borrow_mut(|a| {
+                        let before = a.annotation_drag_damage(r, dpi)?;
+                        let previous = a.annotation_drag.as_ref()?.bounds;
+                        a.update_annotation_drag(x, y, r, dpi);
+                        let after = a.annotation_drag_damage(r, dpi)?;
+                        if a.annotation_drag.as_ref()?.bounds != previous {
+                            let dirty = [
+                                before[0].min(after[0]),
+                                before[1].min(after[1]),
+                                before[2].max(after[2]),
+                                before[3].max(after[3]),
+                            ];
+                            InvalidateRect(h, &dirty, 0);
+                        }
+                        Some(())
+                    })
+                    .is_some();
+                if dragging_annotation {
                     return 0;
                 }
                 let dirty = APP.with_borrow_mut(|a| {
