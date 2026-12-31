@@ -200,6 +200,7 @@ struct AnnotationDrag {
 struct AnnotationPresentation {
     edit: Ticket,
     raster: Option<Ticket>,
+    retried: bool,
     drag: AnnotationDrag,
     layers: Option<DragLayers>,
 }
@@ -2084,6 +2085,7 @@ impl Reader {
             self.annotation_presentation = Some(AnnotationPresentation {
                 edit: *edit,
                 raster: None,
+                retried: false,
                 drag,
                 layers,
             });
@@ -5573,6 +5575,7 @@ impl Reader {
             presentation.raster = self.pending.then_some(id);
             if !self.pending {
                 self.annotation_presentation = None;
+                self.frame = None;
             }
         }
         self.requested_page = page;
@@ -5673,14 +5676,23 @@ impl Reader {
                     if self.home_notice.as_deref() == Some(opening_label(self.english)) {
                         self.home_notice = None;
                     }
-                    if self
-                        .annotation_presentation
-                        .as_ref()
-                        .is_some_and(|presentation| {
-                            presentation.raster == Some(id) || presentation.drag.item.page != page
-                        })
-                        && (result.is_ok() || self.frame.is_none() || self.requested_page != page)
+                    let mut result = result;
+                    if let Some(presentation) = self.annotation_presentation.as_mut()
+                        && presentation.raster == Some(id)
                     {
+                        if page != presentation.drag.item.page {
+                            result = Err("Unexpected annotation raster page".into());
+                        }
+                        if result.is_err() {
+                            if !presentation.retried {
+                                presentation.retried = true;
+                                // Retry only the read. Keep masking the pre-edit raster until it arrives.
+                                self.load(self.requested_page);
+                                continue;
+                            }
+                            // The old frame cannot represent the already-confirmed edit.
+                            self.frame = None;
+                        }
                         self.annotation_presentation = None;
                     }
                     match result {
@@ -14391,6 +14403,103 @@ fn closing_inactive_tab_keeps_active_request_and_closing_active_cancels_it() {
         .unwrap();
     reader.receive();
     assert!(!reader.pending && reader.frame.is_none() && reader.view.error.is_none());
+}
+
+#[test]
+fn failed_annotation_raster_recovers_without_replaying_drag() {
+    for (wrong_page, fails_twice) in [(false, false), (true, false), (false, true)] {
+        let (jobs, queued) = mpsc::channel();
+        let (send, results) = mpsc::channel();
+        let mut reader = Reader {
+            jobs: Some(jobs),
+            results: Some(results),
+            ..Reader::default()
+        };
+        reader.open("drag.pdf".into());
+        let (id, _) = last_render(&queued).unwrap();
+        let old_frame = frame(2);
+        reader.frame = Some(Arc::clone(&old_frame));
+        let bounds = TextRect {
+            left: 0.2,
+            top: 0.2,
+            right: 0.5,
+            bottom: 0.5,
+        };
+        let item = AnnotationInfo {
+            page: 0,
+            index: 0,
+            kind: AnnotationKind::Rectangle,
+            color: AnnotationColor {
+                red: 0,
+                green: 0,
+                blue: 255,
+                alpha: 255,
+            },
+            rect: bounds,
+            contents: String::new(),
+            width: Some(3.0),
+        };
+        reader.annotation_presentation = Some(AnnotationPresentation {
+            edit: id,
+            raster: Some(id),
+            retried: false,
+            drag: AnnotationDrag {
+                item: item.clone(),
+                bounds,
+                start: (0.2, 0.2),
+                resize: (false, false),
+            },
+            layers: None,
+        });
+        let failure = || Err(PdfError::Backend("simulated raster timeout".into()));
+        let (page, result) = if wrong_page {
+            (1, Ok(frame(2)))
+        } else {
+            (0, failure())
+        };
+        send.send(ResultMessage::Page(id, page, result)).unwrap();
+        reader.receive();
+        let Request::Render {
+            id: retry, page: 0, ..
+        } = queued.try_recv().unwrap()
+        else {
+            panic!("expected a read-only render retry");
+        };
+        assert_ne!(id, retry);
+        assert!(Arc::ptr_eq(reader.frame.as_ref().unwrap(), &old_frame));
+        assert!(reader.annotation_visual().is_some());
+        send.send(ResultMessage::Page(id, 0, Ok(frame(2)))).unwrap();
+        reader.receive();
+        assert_eq!(
+            reader.annotation_presentation.as_ref().unwrap().raster,
+            Some(retry)
+        );
+        if fails_twice {
+            send.send(ResultMessage::Page(retry, 0, failure())).unwrap();
+            reader.receive();
+            assert!(reader.annotation_presentation.is_none() && reader.frame.is_none());
+            assert!(queued.try_recv().is_err());
+            reader.load(0);
+        }
+        let current = if fails_twice {
+            last_render(&queued).unwrap().0
+        } else {
+            retry
+        };
+        send.send(ResultMessage::Page(current, 0, Ok(frame(2))))
+            .unwrap();
+        reader.receive();
+        assert!(reader.annotation_presentation.is_none());
+        assert!(!Arc::ptr_eq(reader.frame.as_ref().unwrap(), &old_frame));
+        reader.workspace_mode = WorkspaceMode::Annotate;
+        reader.annotations = vec![item];
+        reader.annotations_owner = Some((current.document, current.generation));
+        let client = [0, 0, 1000, 800];
+        let [x, y, w, h] = reader.page_rect(client, 96).unwrap();
+        assert!(reader.begin_annotation_drag(x + w / 3, y + h / 3, client, 96));
+        reader.update_annotation_drag(x + w / 2, y + h / 2, client, 96);
+        assert_ne!(reader.annotation_drag.as_ref().unwrap().bounds, bounds);
+    }
 }
 
 #[test]
