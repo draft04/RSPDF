@@ -8,6 +8,8 @@ jobs:
     if: github.repository == 'zerfert/RSPDF'
     runs-on: windows-2022
     timeout-minutes: 25
+    env:
+      RSPDF_REQUIRE_DISTRIBUTION_AUTHORIZATION: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

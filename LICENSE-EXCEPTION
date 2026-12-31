@@ -1,0 +1,42 @@
+RSPDF Additional Linking Permission under GNU GPL version 3, section 7
+
+The copyright holders granting this permission grant it only for
+RSPDF material for which they have authority to do so.
+
+You may link that material with an authorized Windows x64 PDFium
+binary and convey the resulting combination under GPLv3 with this
+additional permission.
+
+An authorized binary must have an entry in the separate RSPDF
+linking-exception manifest issued by the copyright holders granting
+this permission. Each entry must identify the exact binary by its
+SHA-256, document its source and build provenance, and identify
+the exact versions and linked members of the Microsoft components
+covered by that entry. The entry must record the independent
+redistribution authorization applicable to those components.
+
+This permission covers only Microsoft CRT startup and runtime
+support objects incorporated into the authorized PDFium binary
+from msvcrt.lib, vcruntime.lib, oldnames.lib, or odbccp32.lib, and
+only where the exact members are expressly identified and authorized
+in that binary's manifest entry. A manifest entry cannot extend
+this permission to other proprietary components.
+
+To the extent GPLv3 would otherwise require Corresponding Source
+for those Microsoft objects, you may omit the source of those
+objects alone.
+
+You must provide the Corresponding Source required by GPLv3 for all
+other parts of the combination, including matching PDFium
+sources, patches, configurations, and build and installation
+scripts. RSPDF's own code remains subject to GPLv3 copyleft.
+
+This permission grants no rights in third-party material, changes
+no third-party license, and grants no permission to distribute
+standalone Microsoft runtime files. You must independently hold
+the required third-party rights and comply with applicable license
+and notice obligations. You may not impose further restrictions
+on recipients' exercise of their GPLv3 rights in the RSPDF material.
+
+You may remove this additional permission as provided by GPLv3
+section 7. All other GPLv3 provisions remain in effect.

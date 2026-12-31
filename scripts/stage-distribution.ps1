@@ -12,6 +12,15 @@ if (!(Test-Path -LiteralPath $pdfiumSource -PathType Leaf)) {
 if ((Get-FileHash -LiteralPath $pdfiumSource -Algorithm SHA256).Hash -ne $pdfiumHash) {
     throw 'Unexpected PDFium digest.'
 }
+if ($env:RSPDF_REQUIRE_DISTRIBUTION_AUTHORIZATION -eq '1') {
+    $manifest = Get-Content -LiteralPath (Join-Path $root 'LICENSE-EXCEPTION-MANIFEST.json') -Raw | ConvertFrom-Json
+    $authorized = @($manifest.authorized_binaries | Where-Object {
+        $_.sha256 -ieq $pdfiumHash -and $_.provenance -and $_.components -and $_.redistribution_authorization
+    })
+    if ($manifest.schema -ne 1 -or $authorized.Count -ne 1) {
+        throw 'Distribution NO-GO. The exact PDFium DLL lacks an authorization entry.'
+    }
+}
 $exe = Join-Path $root 'target/release/rspdf.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw 'Build the release binary first: cargo build --release --locked'
@@ -19,7 +28,9 @@ if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
 New-Item -ItemType Directory -Force $licenses | Out-Null
 Copy-Item -LiteralPath $exe -Destination $stage
 Copy-Item -LiteralPath $pdfiumSource -Destination $stage
-Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'LICENSE')
+foreach ($file in 'LICENSE', 'LICENSE-EXCEPTION', 'LICENSE-RSPDF', 'LICENSE-EXCEPTION-MANIFEST.json') {
+    Copy-Item -LiteralPath (Join-Path $root $file) -Destination $licenses
+}
 $docsRoot = Join-Path $root 'public'
 if (!(Test-Path -LiteralPath $docsRoot -PathType Container)) {
     $docsRoot = $root

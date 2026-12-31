@@ -1,3 +1,4 @@
+// RSPDF-owned code: GPL v3 only with the permission in LICENSE-EXCEPTION.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackendChoice {

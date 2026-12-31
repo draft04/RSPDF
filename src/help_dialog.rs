@@ -231,8 +231,8 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
                 [px(24), px(252), px(width - 24), px(276)],
                 label(
                     dialog.english,
-                    "Código propio bajo GPL v3 exclusivamente.",
-                    "Own code under GPL v3 only.",
+                    "Código propio bajo GPL v3 con permiso de enlace §7.",
+                    "Own code under GPL v3 with a Section 7 linking permission.",
                 ),
                 colors.secondary_text,
                 0x24,
@@ -301,8 +301,8 @@ fn paint_dialog(dc: H, dialog: &Dialog) {
                 [px(24), px(101), px(476), px(126)],
                 label(
                     dialog.english,
-                    "GPL v3 · Sin garantía",
-                    "GPL v3 · No warranty",
+                    "GPL v3 + permiso de enlace §7 · Sin garantía",
+                    "GPL v3 + Section 7 linking permission · No warranty",
                 ),
                 colors.text,
                 0x24,
@@ -721,7 +721,7 @@ pub fn refresh_updates() {
     }
 }
 
-const GPL_LICENSE: &str = include_str!("../LICENSE");
+const GPL_LICENSE: &str = include_str!("../LICENSE-RSPDF");
 const COPYRIGHT: &str = "Copyright (c) 2026 RSPDF contributors";
 
 fn open_installed_notices(owner: H) -> bool {
@@ -806,5 +806,6 @@ mod tests {
         );
         assert!(GPL_LICENSE.contains("GNU GENERAL PUBLIC LICENSE"));
         assert!(GPL_LICENSE.contains("END OF TERMS AND CONDITIONS"));
+        assert!(GPL_LICENSE.ends_with(include_str!("../LICENSE-EXCEPTION")));
     }
 }

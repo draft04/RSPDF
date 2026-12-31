@@ -56,7 +56,7 @@ La compilación desde el código fuente inicia en modo de lectura básica cuando
 
 ## Proyecto
 
-RSPDF se distribuye bajo licencia [GPL v3 exclusivamente](LICENSE). [Código fuente](https://github.com/zerfert/RSPDF) · [Informar de un problema](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
+El código propio de RSPDF está bajo [GPL v3 exclusivamente](LICENSE) con un [permiso de enlace §7](LICENSE-EXCEPTION). El [manifiesto de autorización](LICENSE-EXCEPTION-MANIFEST.json) está vacío. La distribución binaria sigue bloqueada. [Código fuente](https://github.com/zerfert/RSPDF) · [Informar de un problema](https://github.com/zerfert/RSPDF/issues) · [GitHub Sponsors](https://github.com/sponsors/zerfert)
 
 Consulta el [código fuente correspondiente y sus condiciones](SOURCE.md).
 

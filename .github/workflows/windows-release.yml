@@ -12,6 +12,8 @@ jobs:
     if: github.repository == 'zerfert/RSPDF'
     runs-on: windows-2022
     timeout-minutes: 25
+    env:
+      RSPDF_REQUIRE_DISTRIBUTION_AUTHORIZATION: "1"
     permissions:
       contents: read
     defaults:

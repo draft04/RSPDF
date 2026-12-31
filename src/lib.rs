@@ -1,3 +1,4 @@
+// RSPDF-owned code: GPL v3 only with the permission in LICENSE-EXCEPTION.
 #[cfg(windows)]
 pub mod auxiliary_client;
 pub mod auxiliary_protocol;
