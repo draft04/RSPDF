@@ -6,10 +6,13 @@ if (!$SdkRoot) {
     $SdkRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10).KitsRoot10
 }
 $makeAppx = Join-Path $SdkRoot 'bin/10.0.26100.0/x64/MakeAppx.exe'
-if (!(Test-Path -LiteralPath $makeAppx -PathType Leaf)) { throw 'Windows SDK 10.0.26100.0 x64 MakeAppx is required.' }
-$signature = Get-AuthenticodeSignature -LiteralPath $makeAppx
-if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') {
-    throw 'MakeAppx must have a valid Microsoft signature.'
+$makePri = Join-Path $SdkRoot 'bin/10.0.26100.0/x64/MakePri.exe'
+foreach ($tool in $makeAppx, $makePri) {
+    if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Required Windows SDK tool missing: $tool" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $tool
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') {
+        throw "Windows SDK tool must have a valid Microsoft signature: $tool"
+    }
 }
 $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
@@ -37,13 +40,27 @@ New-Item -ItemType Directory -Path $assets | Out-Null
 Add-Type -AssemblyName System.Drawing
 $icon = [Drawing.Image]::FromFile((Join-Path $root 'assets/branding/icon.png'))
 try {
-    foreach ($size in 44, 50, 150) {
-        $name = if ($size -eq 50) { 'StoreLogo.png' } else { "Square${size}x${size}Logo.png" }
-        $bitmap = [Drawing.Bitmap]::new($size, $size)
+    $sizes = [ordered]@{
+        'Square44x44Logo.png' = 44
+        'Square44x44Logo.scale-150.png' = 66
+        'Square150x150Logo.png' = 150
+        'Square150x150Logo.scale-150.png' = 225
+        'StoreLogo.png' = 50
+    }
+    foreach ($size in 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 96, 256) {
+        foreach ($form in '', '_altform-unplated', '_altform-lightunplated') {
+            $sizes["Square44x44Logo.targetsize-$size$form.png"] = $size
+        }
+    }
+    foreach ($name in $sizes.Keys) {
+        $size = $sizes[$name]
+        $bitmap = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
         try {
             $graphics = [Drawing.Graphics]::FromImage($bitmap)
             try {
                 $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $graphics.CompositingMode = [Drawing.Drawing2D.CompositingMode]::SourceCopy
+                $graphics.Clear([Drawing.Color]::Transparent)
                 $scale = $size / [double][Math]::Max($icon.Width, $icon.Height)
                 $width = [int]($icon.Width * $scale)
                 $height = [int]($icon.Height * $scale)
@@ -53,6 +70,15 @@ try {
         } finally { $bitmap.Dispose() }
     }
 } finally { $icon.Dispose() }
+$config = Join-Path $work 'priconfig.xml'
+& $makePri createconfig /cf $config /dq en /pv 10.0
+if ($LASTEXITCODE -ne 0) { throw 'MakePri configuration failed.' }
+[xml]$priConfig = Get-Content -LiteralPath $config -Raw
+# This is a single MSIX, so index every scale in the main package.
+$null = $priConfig.resources.RemoveChild($priConfig.resources.packaging)
+$priConfig.Save($config)
+& $makePri new /pr $stage /cf $config /mn (Join-Path $stage 'AppxManifest.xml') /of (Join-Path $stage 'resources.pri')
+if ($LASTEXITCODE -ne 0) { throw 'MakePri resource indexing failed.' }
 $package = Join-Path $work "RSPDF-$version-Windows-x64.msix"
 & $makeAppx pack /d $stage /p $package /o
 if ($LASTEXITCODE -ne 0) { throw 'MakeAppx packaging failed.' }
