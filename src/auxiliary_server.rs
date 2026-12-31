@@ -956,8 +956,19 @@ impl Server {
                 writer.u32(document.page_count().unwrap_or(0));
                 Ok(writer)
             }
-            MessageType::PlaceImageWatermark => {
-                let page = reader.u32().map_err(RequestError::protocol)?;
+            MessageType::PlaceImageWatermark | MessageType::PlaceImageWatermarkBatch => {
+                let count = if kind == MessageType::PlaceImageWatermarkBatch {
+                    reader.u32().map_err(RequestError::protocol)? as usize
+                } else {
+                    1
+                };
+                if !(1..=crate::engine::WATERMARK_BATCH_PAGES).contains(&count) {
+                    return Err(RequestError::invalid("Invalid watermark batch size"));
+                }
+                let mut pages = [0; crate::engine::WATERMARK_BATCH_PAGES];
+                for page in &mut pages[..count] {
+                    *page = reader.u32().map_err(RequestError::protocol)?;
+                }
                 let placement = crate::engine::WatermarkPlacement {
                     position: reader.u8().map_err(RequestError::protocol)?,
                     margin: reader.f64().map_err(RequestError::protocol)?,
@@ -971,7 +982,13 @@ impl Server {
                 }
                 let document = self.require_document()?;
                 document
-                    .place_image_watermark(page, placement, scale, last != 0, &cancel)
+                    .place_image_watermark_batch(
+                        &pages[..count],
+                        placement,
+                        scale,
+                        last != 0,
+                        &cancel,
+                    )
                     .map_err(RequestError::from)?;
                 Ok(mutation_ok(document))
             }

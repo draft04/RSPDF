@@ -1544,6 +1544,35 @@ impl PdfDocument for AuxiliaryDocument {
         self.mutate(MessageType::PlaceImageWatermark, &writer.into_vec(), cancel)
     }
 
+    fn place_image_watermark_batch(
+        &mut self,
+        pages: &[u32],
+        placement: crate::engine::WatermarkPlacement,
+        scale: f64,
+        last: bool,
+        cancel: &Cancellation,
+    ) -> Result<(), PdfError> {
+        if pages.is_empty() || pages.len() > crate::engine::WATERMARK_BATCH_PAGES {
+            return Err(PdfError::InvalidPage);
+        }
+        let mut writer = PayloadWriter::new();
+        writer.u32(pages.len() as u32);
+        for &page in pages {
+            writer.u32(page);
+        }
+        writer
+            .u8(placement.position)
+            .f64(placement.margin)
+            .f64(placement.rotation)
+            .f64(scale)
+            .u8(u8::from(last));
+        self.mutate(
+            MessageType::PlaceImageWatermarkBatch,
+            &writer.into_vec(),
+            cancel,
+        )
+    }
+
     fn insert_image(
         &mut self,
         page: u32,

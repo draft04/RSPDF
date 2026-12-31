@@ -370,6 +370,7 @@ struct Reader {
     print_job: Option<PrintUi>,
     print_preview: Option<PrintPreviewUi>,
     watermark_progress: Option<(usize, usize)>,
+    watermark_cancel: Option<Cancellation>,
     annotation_color: Option<AnnotationColor>,
     annotations: Vec<AnnotationInfo>,
     pending_list: Option<Ticket>,
@@ -4125,6 +4126,9 @@ impl Reader {
             .as_ref()
             .is_some_and(|jobs| jobs.send(build(ticket, path, cancel.clone())).is_ok());
         if sent {
+            if matches!(pending, PendingEdit::Watermark) {
+                self.watermark_cancel = Some(cancel);
+            }
             self.pending_edit = Some((ticket, pending));
             self.home_notice = Some(if self.english {
                 format!("Adding {en}…")
@@ -6333,6 +6337,7 @@ impl Reader {
                     };
                     if matches!(kind, PendingEdit::Watermark) {
                         self.watermark_progress = None;
+                        self.watermark_cancel = None;
                     }
                     self.tab_states.insert(id.document, state);
                     self.tabs_dirty = true;
@@ -14010,6 +14015,18 @@ fn run() -> Result<i32, String> {
                     toolbar::focus_open(h, &controls);
                 }
                 InvalidateRect(h, null(), 0);
+                continue;
+            }
+            if msg.id == 0x100
+                && msg.w == 27
+                && (msg.window == h || IsChild(h, msg.window) != 0)
+                && APP.with_borrow(|reader| {
+                    reader.watermark_cancel.as_ref().is_some_and(|cancel| {
+                        cancel.cancel();
+                        true
+                    })
+                })
+            {
                 continue;
             }
             let edit_focused = msg.id == 0x100

@@ -63,6 +63,7 @@ pub enum MessageType {
     PrepareImageWatermark = 43,
     PlaceImageWatermark = 44,
     CompressObjects = 45,
+    PlaceImageWatermarkBatch = 46,
 }
 
 impl MessageType {
@@ -112,6 +113,7 @@ impl MessageType {
             43 => Self::PrepareImageWatermark,
             44 => Self::PlaceImageWatermark,
             45 => Self::CompressObjects,
+            46 => Self::PlaceImageWatermarkBatch,
             _ => return None,
         })
     }

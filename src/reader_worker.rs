@@ -1006,6 +1006,7 @@ impl<E: PdfEngine, F: Fn() -> E + Clone> Session<E, F> {
                     ));
                 }
             }
+            cancel.check()?;
             Ok(size)
         })();
         match result {
@@ -2559,19 +2560,36 @@ fn apply_watermark(
     }
     let total = pages.len();
     let _ = send(ResultMessage::WatermarkProgress { id, done: 0, total });
-    if let WatermarkContent::Image { image, effect, .. } = &mut content {
-        effect.apply(&mut image.pixels);
-        document.prepare_image_watermark(image, cancel)?;
-    }
-    for (index, page) in pages.into_iter().enumerate() {
-        cancel.check()?;
-        match &content {
-            WatermarkContent::Text {
-                text,
-                font,
-                size,
-                color,
-            } => {
+    match &mut content {
+        WatermarkContent::Image {
+            image,
+            effect,
+            scale,
+        } => {
+            effect.apply(&mut image.pixels);
+            document.prepare_image_watermark(image, cancel)?;
+            let mut done = 0;
+            for batch in pages.chunks(rspdf::engine::WATERMARK_BATCH_PAGES) {
+                cancel.check()?;
+                done += batch.len();
+                document.place_image_watermark_batch(
+                    batch,
+                    placement,
+                    *scale,
+                    done == total,
+                    cancel,
+                )?;
+                let _ = send(ResultMessage::WatermarkProgress { id, done, total });
+            }
+        }
+        WatermarkContent::Text {
+            text,
+            font,
+            size,
+            color,
+        } => {
+            for (index, page) in pages.into_iter().enumerate() {
+                cancel.check()?;
                 let dim = document.page_dimensions(page, cancel)?;
                 let overlay = watermark_text_overlay(
                     text,
@@ -2582,23 +2600,14 @@ fn apply_watermark(
                     [dim.width_points, dim.height_points],
                 );
                 document.add_text_overlays(page, &[overlay], cancel)?;
+                if index + 1 == total || index % (total / 100).max(1) == 0 {
+                    let _ = send(ResultMessage::WatermarkProgress {
+                        id,
+                        done: index + 1,
+                        total,
+                    });
+                }
             }
-            WatermarkContent::Image { scale, .. } => {
-                document.place_image_watermark(
-                    page,
-                    placement,
-                    *scale,
-                    index + 1 == total,
-                    cancel,
-                )?;
-            }
-        }
-        if index + 1 == total || index % (total / 100).max(1) == 0 {
-            let _ = send(ResultMessage::WatermarkProgress {
-                id,
-                done: index + 1,
-                total,
-            });
         }
     }
     Ok(())

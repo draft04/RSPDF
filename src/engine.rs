@@ -264,6 +264,9 @@ pub struct AnnotationStroke {
     pub paths: Vec<Vec<(f64, f64)>>,
 }
 
+/// Upper bound on a cancellable, watchdog-protected watermark IPC batch.
+pub const WATERMARK_BATCH_PAGES: usize = 8;
+
 /// Shared IPC and backend limits for stroke annotations.
 pub const MAX_STROKE_PATHS: usize = 64;
 pub const MAX_STROKE_POINTS: usize = 2_048;
@@ -1098,6 +1101,36 @@ pub trait PdfDocument {
         _cancel: &Cancellation,
     ) -> Result<(), PdfError> {
         Err(PdfError::Unsupported)
+    }
+
+    fn place_image_watermark_batch(
+        &mut self,
+        pages: &[u32],
+        placement: WatermarkPlacement,
+        scale: f64,
+        last: bool,
+        cancel: &Cancellation,
+    ) -> Result<(), PdfError> {
+        if pages.is_empty()
+            || pages.len() > WATERMARK_BATCH_PAGES
+            || !pages.windows(2).all(|pair| pair[0] < pair[1])
+            || pages
+                .last()
+                .is_some_and(|&page| page >= self.page_count().unwrap_or(0))
+        {
+            return Err(PdfError::InvalidPage);
+        }
+        for (index, &page) in pages.iter().enumerate() {
+            cancel.check()?;
+            self.place_image_watermark(
+                page,
+                placement,
+                scale,
+                last && index + 1 == pages.len(),
+                cancel,
+            )?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
