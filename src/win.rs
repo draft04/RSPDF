@@ -102,7 +102,6 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
-    pub fn SetProcessDPIAware() -> i32;
     pub fn RegisterClassW(c: *const Class) -> u16;
     pub fn LoadCursorW(inst: H, id: *const u16) -> H;
     pub fn CreateWindowExW(

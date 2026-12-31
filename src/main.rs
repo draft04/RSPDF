@@ -8754,7 +8754,15 @@ unsafe extern "system" fn organizer_handle(h: H, id: u32, w: usize, l: H) -> H {
             let rect = unsafe { *(l as *const [i32; 4]) };
             // SAFETY: live organizer window; SWP_NOZORDER | SWP_NOACTIVATE.
             unsafe {
-                SetWindowPos(h, 0, rect[0], rect[1], rect[2], rect[3], 0x0004 | 0x0010);
+                SetWindowPos(
+                    h,
+                    0,
+                    rect[0],
+                    rect[1],
+                    rect[2] - rect[0],
+                    rect[3] - rect[1],
+                    0x0004 | 0x0010,
+                );
                 InvalidateRect(h, null(), 0);
             }
             0
@@ -8788,8 +8796,15 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
         let rect = unsafe { *(l as *const [i32; 4]) };
         // SAFETY: live main window; SWP_NOZORDER | SWP_NOACTIVATE.
         unsafe {
-            SetWindowPos(h, 0, rect[0], rect[1], rect[2], rect[3], 0x0004 | 0x0010);
-            let _ = DefWindowProcW(h, id, w, l);
+            SetWindowPos(
+                h,
+                0,
+                rect[0],
+                rect[1],
+                rect[2] - rect[0],
+                rect[3] - rect[1],
+                0x0004 | 0x0010,
+            );
         }
         let mut client = [0i32; 4];
         // SAFETY: valid client rect output for a live window.
@@ -8808,6 +8823,7 @@ unsafe extern "system" fn handle(h: H, id: u32, w: usize, l: H) -> H {
             sync_searchbar(h, client, dpi);
         }
         sync_annotation_bar(h, client, dpi);
+        APP.with_borrow_mut(|a| a.refresh_raster(client, dpi));
         // SAFETY: live window invalidation.
         unsafe {
             InvalidateRect(h, null(), 0);
@@ -13638,7 +13654,6 @@ fn run() -> Result<i32, String> {
     });
     // SAFETY: class name lives through dispatch. Windows copies menu labels.
     unsafe {
-        SetProcessDPIAware();
         let name = wide("RSPDF");
         let instance = GetModuleHandleW(null());
         if instance == 0 {

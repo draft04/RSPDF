@@ -10,6 +10,14 @@ use std::fs;
 use std::path::PathBuf;
 
 const ICO: &str = "assets/branding/rspdf.ico";
+const APP_MANIFEST: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>"#;
 
 fn u16_at(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([data[offset], data[offset + 1]])
@@ -183,31 +191,34 @@ fn version_info(version: &str) -> Vec<u8> {
     version_block("VS_VERSION_INFO", &fixed, 52, 0, &children)
 }
 
-/// Build the IMAGE_RESOURCE_DIRECTORY tree with icons, icon group and version.
+/// Build the IMAGE_RESOURCE_DIRECTORY tree with icons, version and manifest.
 ///
 /// Each type directory points to a language directory, which points to the
 /// data entry, as required by the PE resource format.
 fn resource_section(entries: &[Entry], version: &[u8]) -> (Vec<u8>, Vec<usize>) {
     let icon_count = entries.len();
     let root_at = 0usize;
-    let root_size = 16 + 3 * 8;
+    let root_size = 16 + 4 * 8;
     let icon_dir_at = root_at + root_size;
     let icon_dir_size = 16 + icon_count * 8;
     let group_dir_at = icon_dir_at + icon_dir_size;
     let group_dir_size = 16 + 8;
     let version_dir_at = group_dir_at + group_dir_size;
     let version_dir_size = 16 + 8;
-    let icon_lang_at = version_dir_at + version_dir_size;
+    let manifest_dir_at = version_dir_at + version_dir_size;
+    let icon_lang_at = manifest_dir_at + 24;
     let icon_lang_size = icon_count * 24;
     let group_lang_at = icon_lang_at + icon_lang_size;
     let group_lang_size = 24;
     let version_lang_at = group_lang_at + group_lang_size;
     let version_lang_size = 24;
-    let icon_entries_at = version_lang_at + version_lang_size;
+    let manifest_lang_at = version_lang_at + version_lang_size;
+    let icon_entries_at = manifest_lang_at + 24;
     let group_entry_at = icon_entries_at + icon_count * 16;
     let version_entry_at = group_entry_at + 16;
 
-    let mut cursor = version_entry_at + 16;
+    let manifest_entry_at = version_entry_at + 16;
+    let mut cursor = manifest_entry_at + 16;
     let mut icon_blob_at = Vec::with_capacity(icon_count);
     for entry in entries {
         cursor = (cursor + 7) & !7;
@@ -220,6 +231,9 @@ fn resource_section(entries: &[Entry], version: &[u8]) -> (Vec<u8>, Vec<usize>) 
     cursor = (cursor + 7) & !7;
     let version_blob_at = cursor;
     cursor += version.len();
+    cursor = (cursor + 7) & !7;
+    let manifest_blob_at = cursor;
+    cursor += APP_MANIFEST.len();
 
     let mut group = Vec::with_capacity(6 + icon_count * 14);
     group.extend_from_slice(&0u16.to_le_bytes());
@@ -239,12 +253,13 @@ fn resource_section(entries: &[Entry], version: &[u8]) -> (Vec<u8>, Vec<usize>) 
     let mut section = vec![0u8; cursor];
     let mut relocs = Vec::new();
 
-    // Root directory: RT_ICON (3), RT_GROUP_ICON (14), RT_VERSION (16).
-    put_u16(&mut section, 14, 3);
+    // Root directory: RT_ICON (3), RT_GROUP_ICON (14), RT_VERSION (16), RT_MANIFEST (24).
+    put_u16(&mut section, 14, 4);
     for (index, (id, offset)) in [
         (3u32, icon_dir_at),
         (14, group_dir_at),
         (16, version_dir_at),
+        (24, manifest_dir_at),
     ]
     .into_iter()
     .enumerate()
@@ -309,12 +324,35 @@ fn resource_section(entries: &[Entry], version: &[u8]) -> (Vec<u8>, Vec<usize>) 
     put_u32(&mut section, version_entry_at + 8, 1200);
     relocs.push(version_entry_at);
 
+    // RT_MANIFEST ID 1 is the process manifest used by the loader.
+    put_u16(&mut section, manifest_dir_at + 14, 1);
+    put_u32(&mut section, manifest_dir_at + 16, 1);
+    put_u32(
+        &mut section,
+        manifest_dir_at + 20,
+        0x8000_0000 | manifest_lang_at as u32,
+    );
+    put_u16(&mut section, manifest_lang_at + 14, 1);
+    put_u32(
+        &mut section,
+        manifest_lang_at + 20,
+        manifest_entry_at as u32,
+    );
+    put_u32(&mut section, manifest_entry_at, manifest_blob_at as u32);
+    put_u32(
+        &mut section,
+        manifest_entry_at + 4,
+        APP_MANIFEST.len() as u32,
+    );
+    relocs.push(manifest_entry_at);
+
     for (index, entry) in entries.iter().enumerate() {
         let at = icon_blob_at[index];
         section[at..at + entry.bytes.len()].copy_from_slice(&entry.bytes);
     }
     section[group_blob_at..group_blob_at + group.len()].copy_from_slice(&group);
     section[version_blob_at..version_blob_at + version.len()].copy_from_slice(version);
+    section[manifest_blob_at..].copy_from_slice(APP_MANIFEST);
     (section, relocs)
 }
 
