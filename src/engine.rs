@@ -19,6 +19,10 @@ pub mod raster {
     pub const MAX_HEIGHT: u32 = 4000;
     /// Maximum bitmap area in pixels (about 21 MiB of BGRA pixels).
     pub const MAX_PIXELS: u64 = 5_600_000;
+    /// Maximum side of an exported page in pixels.
+    pub const MAX_EXPORT_SIDE: u32 = 8_000;
+    /// Maximum area of an exported page in pixels.
+    pub const MAX_EXPORT_PIXELS: u64 = 16_000_000;
 
     /// Scales a requested width proportionally inside the shared bounds.
     /// Returns `None` for invalid inputs or pages that cannot fit.
@@ -274,6 +278,7 @@ pub const MIN_STROKE_WIDTH: f32 = 0.25;
 pub const MAX_STROKE_WIDTH: f32 = 32.0;
 
 impl AnnotationStroke {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn valid_for(kind: AnnotationKind, stroke: Option<&Self>) -> bool {
         match stroke {
             Some(stroke) if kind.is_stroke() => stroke.validate(),
@@ -892,10 +897,7 @@ pub trait PdfDocument {
     ) -> Result<Frame, PdfError> {
         let dimensions = self.page_dimensions(page, cancel)?;
         let width = (dimensions.width_points * f64::from(dpi) / 72.0).round() as u32;
-        let width = width.clamp(
-            1,
-            crate::encode::MAX_EXPORT_SIDE.min(raster::MAX_PDFIUM_WIDTH),
-        );
+        let width = width.clamp(1, raster::MAX_EXPORT_SIDE.min(raster::MAX_PDFIUM_WIDTH));
         self.render_at_width(page, width, cancel)
     }
 

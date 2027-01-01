@@ -411,6 +411,11 @@ fn main() {
         println!("cargo:rustc-cfg=rspdf_updater_qa");
     }
 
+    // The COFF resource object only applies to Windows targets.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+
     println!("cargo:rerun-if-changed={ICO}");
     let data = fs::read(ICO).unwrap_or_else(|error| panic!("cannot read {ICO}: {error}"));
     let entries = parse_ico(&data).unwrap_or_else(|error| panic!("invalid {ICO}: {error}"));
