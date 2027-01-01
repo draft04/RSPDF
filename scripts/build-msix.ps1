@@ -1,5 +1,5 @@
 # Generate an unsigned Windows x64 package from the reserved Store identity.
-param([string]$SdkRoot)
+param([string]$SdkRoot, [string]$StoreVersion)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (!$SdkRoot) {
@@ -23,6 +23,13 @@ if ($cargoVersion.Major -ge 65535 -or $cargoVersion.Minor -gt 65535 -or $cargoVe
 }
 # Store requires a nonzero major and reserves the fourth component.
 $packageVersion = "$($cargoVersion.Major + 1).$($cargoVersion.Minor).$($cargoVersion.Build).0"
+if ($PSBoundParameters.ContainsKey('StoreVersion')) {
+    $packageVersion = $StoreVersion
+}
+if ($packageVersion -cnotmatch '^[1-9][0-9]{0,4}\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.0$' -or
+    ($packageVersion.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
+    throw 'Store MSIX requires four components in range, a nonzero major and a zero fourth component.'
+}
 $exe = Join-Path $root 'target/release/rspdf.exe'
 $binary = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($binary.ProductVersion -cne $version -or $binary.FileVersion -cne "$version.0") { throw 'Rebuild the release binary for the current Cargo version.' }

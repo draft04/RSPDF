@@ -43,3 +43,11 @@ Store submission and external distribution have different trust paths. Microsoft
 The [App Developer Agreement](https://learn.microsoft.com/en-us/legal/windows/agreements/app-developer-agreement#page=12) permits custom terms, with Standard Application License Terms as the default. Set GPLv3 terms and the matching source location in the Store listing, in both languages. Verify the terms accepted in Partner Center and every applicable installation and redistribution restriction against GPLv3. The agreement recognizes FOSS and leaves its license compliance with the publisher. This does not constitute Store approval.
 
 RSPDF opens GitHub Sponsors in the browser and ships no Sponsor-gated app functionality. [Store policy §10.8](https://learn.microsoft.com/windows/apps/publish/store-policies#108-financial-transactions) regulates payment and donations, with additional requirements where digital benefits are provided. It does not expressly approve this external call to action. Confirm its treatment with Microsoft before submission, or omit the in-app link from the Store edition after approval of that change. The [privacy policy](../../PRIVACY.md) describes the external links and local data handling.
+
+### Store version 1.1.10.0
+
+Pass `-StoreVersion 1.1.10.0` to `scripts/build-msix.ps1` when packaging this Store version from matching build inputs. The script rejects a nonzero fourth component. Choose a higher Store version for subsequent uploads under the same identity.
+
+### runFullTrust certification justification
+
+RSPDF is a native Win32 PDF reader and editor. Its desktop entry point uses `win32App` and `mediumIL` with standard user privileges for its GDI interface, PDF file association, Windows printing, and access to documents selected by the user. The desktop process requires `runFullTrust` for this Win32 process model. It launches a separate AppContainer worker without capabilities for PDFium parsing and rendering. The desktop process grants read-only handles for authorized inputs and controls output publication. [Microsoft desktop packaging guidance](https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-manual-conversion)
