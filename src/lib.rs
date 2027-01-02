@@ -4,6 +4,7 @@ pub mod auxiliary_client;
 pub mod auxiliary_protocol;
 #[cfg(windows)]
 pub mod auxiliary_server;
+#[cfg(windows)]
 pub mod encode;
 pub mod engine;
 #[cfg(windows)]

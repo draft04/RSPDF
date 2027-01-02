@@ -9,8 +9,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 
-pub const MAX_EXPORT_SIDE: u32 = 8_000;
-pub const MAX_EXPORT_PIXELS: u64 = 16_000_000;
+pub use crate::engine::raster::{MAX_EXPORT_PIXELS, MAX_EXPORT_SIDE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFormat {
